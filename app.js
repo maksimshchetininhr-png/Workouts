@@ -1,6 +1,6 @@
 // The only place the version lives: index.html shows it and the service worker
 // cache is keyed on it, so bump this one line for each release.
-const APP_VERSION = '5.26';
+const APP_VERSION = '5.27';
 
 const STORAGE = {
   settings: 'trainingApp.settings.v1',
@@ -1412,8 +1412,9 @@ function simpleChinSuggestion(e,week,day){
   const g=groups[0],w=g.weight,top=8;
   const ready=g.rows.length>=3&&g.rows.every(r=>Number(r.reps)>=top&&r.rir!==''&&r.rir!=null&&Number(r.rir)>=2);
   if(isDeload(week))return {value:w?Math.floor(w*.85/2.5)*2.5:null,kind:'deload',text:'Deload: reduce added load or use bodyweight; easy reps.'};
-  const v=ready?w+2.5:w;
-  return {value:v||null,kind:'rule',text:ready?'All working sets reached 8 with at least 2 RIR. Add 2.5 kg if comfortable.':'Repeat the working load, build clean reps, and log RIR.'};
+  const struggling=g.rows.some(r=>Number(r.reps)<6&&r.rir!==''&&r.rir!=null&&Number(r.rir)<=1);
+  const v=ready?w+2.5:struggling?Math.max(0,w-2.5):w;
+  return {value:v||null,kind:'rule',text:ready?'All working sets reached 8 with at least 2 RIR. Add 2.5 kg if comfortable.':struggling?'Keep the reps clean and reduce the external load if needed. Do not force 6 reps.':'Repeat the working load, build clean reps, and log RIR.'};
 }
 
 function suggestedLoad(e,week,day){
@@ -1424,6 +1425,12 @@ function suggestedLoad(e,week,day){
     text:'Knee rehab: do not auto-increase load or range. Keep pain at 3/10 or less and symptoms back to baseline by the next morning. Progress stages only with physiotherapist clearance.'
   };
   if(e.name==='Deadlift technique'){
+    if(usesSimplePlan(week,day)){
+      const base=baselineSuggestion(e,week,day);
+      if(!isDeload(week))return base;
+      const reduced=progressionFromLast(e,week,day);
+      return {...base,value:Math.min(base.value,reduced?.value??base.value),kind:'deload',text:'Deload: easy technique work, no heavier than the previous light session.'};
+    }
     if(isDeload(week)) return progressionFromLast(e,week,day) || baselineSuggestion(e,week,day);
     return baselineSuggestion(e,week,day);
   }
@@ -1470,10 +1477,11 @@ function setTargets(e, week, day, entry){
     if(usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up'){
       const w=numeric(sug?.value);
       const same=(prevW||0)===(w||0);
-      let reps=deload?4:6;
+      let reps=deload?Math.min(4,prevR||4):6;
       if(!deload&&same&&prevR){
-        reps=Math.max(6,Math.min(8,prevR));
-        if(prevR<8&&!repBumpUsed){reps=Math.min(8,reps+1);repBumpUsed=true;}
+        reps=Math.min(8,prevR);
+        const rir=p.rir===''||p.rir==null?null:Number(p.rir);
+        if(prevR<8&&!repBumpUsed&&rir!==null&&rir>=2){reps=Math.min(8,reps+1);repBumpUsed=true;}
       }
       out.push({weight:ownW??w,reps:ownR??reps});continue;
     }
@@ -1776,9 +1784,10 @@ function sessionHTML(week,day,{context='program', swapped=false, scheduled=null}
       <div class="hero-progress"><div class="bar"><span id="setsBar" style="width:${pct}%"></span></div><span id="setsLabel">${done}/${total} sets</span></div>
       ${links}
     </section>
+    ${usesSimplePlan(week,day)?simpleMissionHTML(week,day):''}
     ${programRulesHTML(week,day)}
     ${warmupHTML(week,day,log)}
-    ${usesSimplePlan(week,day)?simpleMissionHTML(week,day):sessionGoalsHTML(week,ex,day)}
+    ${usesSimplePlan(week,day)?'':sessionGoalsHTML(week,ex,day)}
     ${simpleCoreSwitcherHTML(week,day)}
     <div class="section-title">Workout</div>
     <div class="hint-row"><span>Grey numbers are today's suggested load/reps. Tap ${icon('check')} to log them, or type your own.</span><span>RIR = clean reps left before failure. If joint pain appears, reduce load/range or stop and note it.</span></div>
@@ -1900,7 +1909,7 @@ function progressionPanelHTML(e,week,day,entry){
 function exerciseHTML(week,day,e,index,log,open){
   const saved=log.exercises?.[e.name] || [];
   const enc=encodeURIComponent(e.name);
-  const goal=goalFor(e,week,day);
+  const goal=usesSimplePlan(week,day)?e.name===simpleMainName(day,week):goalFor(e,week,day);
   const sug=suggestedLoad(e,week,day);
   const targets=setTargets(e,week,day,log);
   const done=exerciseComplete(e,log);
