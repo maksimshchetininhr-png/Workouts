@@ -1,6 +1,6 @@
 // The only place the version lives: index.html shows it and the service worker
 // cache is keyed on it, so bump this one line for each release.
-const APP_VERSION = '5.25';
+const APP_VERSION = '5.26';
 
 const STORAGE = {
   settings: 'trainingApp.settings.v1',
@@ -15,6 +15,7 @@ const STORAGE = {
 const defaultSettings = {
   startDate: '2026-10-10',
   sessionDates: {},
+  planMode: 'simplified',
   profile: { age: 36, heightCm: 181, bodyweightKg: 82 },
   baselines: {
     deadlift5RM: '',
@@ -388,9 +389,14 @@ const benchmarkRows = [
 
 const trendLifts = [
   {label:'Deadlift', names:['Deadlift'], mode:'load'},
-  {label:'Chin-up', names:['Strict chin-up','Weighted / strict chin-up'], mode:'reps'},
-  {label:'Chest press', names:['Machine chest press','DB bench press'], mode:'load'},
-  {label:'Hip thrust', names:['Hip thrust'], mode:'load'},
+  {label:'Strict chin-up (BW)', names:['Strict chin-up','Weighted / strict chin-up'], mode:'reps',bodyweightOnly:true},
+  {label:'Weighted chin-up (+kg)', names:['Weighted / strict chin-up'], mode:'load'},
+  {label:'Machine chest press', names:['Machine chest press'], mode:'load'},
+  {label:'DB bench (per hand)', names:['DB bench press'], mode:'load'},
+  {label:'Hanging knee raise',names:['Hanging knee raise'],mode:'reps'},
+  {label:'Hanging bent-leg raise',names:['Hanging bent-leg raise'],mode:'reps'},
+  {label:'Hanging straight-leg raise',names:['Hanging straight-leg raise'],mode:'reps'},
+  {label:'GHD sit-up',names:['GHD sit-up'],mode:'reps'},
   {label:'Farmer carry', names:['Farmer carry'], mode:'load'},
   {label:'Lateral raise', names:['DB lateral raise'], mode:'load'},
   {label:'Hammer curl', names:['Hammer curl'], mode:'load'}
@@ -400,6 +406,7 @@ function deepSettings(raw){
   const out = structuredClone(defaultSettings);
   if(!raw) return out;
   if(raw.startDate) out.startDate = raw.startDate;
+  if(raw.planMode==='imported') out.planMode='imported';
   // Only accept real calendar dates for known sessions from older/imported settings.
   for(const [key,value] of Object.entries(raw.sessionDates || {})){
     if(/^w([1-9]|1[0-2])-(sat|sun|wed)$/.test(key) && validScheduleDate(value)) out.sessionDates[key]=value;
@@ -744,7 +751,7 @@ function isDeload(w){ return phaseForWeek(w)===4; }
 function dayKeyFromDate(d){ return ({6:'sat',0:'sun',3:'wed'})[d.getDay()] || null; }
 function dayLabel(k){ return ({sat:'Saturday',sun:'Sunday',wed:'Wednesday'})[k]; }
 function dayOrder(k){ return ({sat:0,sun:1,wed:2})[k] ?? 0; }
-function sessionName(week, day){ return dayNames[cycleForWeek(week)][day]; }
+function sessionName(week, day){ return usesSimplePlan(week,day)?SIMPLE_NAMES[day]:dayNames[cycleForWeek(week)][day]; }
 const WORKOUT_IMAGES = [
   'https://images.unsplash.com/photo-1723627635098-42d4a8b0952b?auto=format&fit=crop&w=1280&h=720&q=80',
   'https://images.unsplash.com/photo-1682530679202-a478ce18f924?auto=format&fit=crop&w=1280&h=720&q=80',
@@ -880,6 +887,105 @@ function gymTypeForSession(week,day){
   if(day!=='wed') return 'cf';
   return logs[logKey(week,day)]?.gymType === 'cf' ? 'cf' : 'regular';
 }
+
+/* Strength + skills: replace only unstarted sessions, preserve historical prescriptions. */
+const SIMPLE_REVISION = 'strength-skills-v1';
+const SIMPLE_CORE_STAGES = ['Hanging knee raise','Hanging bent-leg raise','Hanging straight-leg raise'];
+const SIMPLE_NAMES = {sat:'Deadlift strength',sun:'Chin-up + core skill',wed:'Upper strength + deadlift technique'};
+const SIMPLE_GOALS = {
+  'Deadlift':'Main mission: 4 × 4–6 clean reps. Build to all sixes at ~2 RIR, then add a small load step.',
+  'Strict chin-up technique':'Easy practice only. Keep at least 4 RIR so Sunday is the main pulling day.',
+  'Weighted / strict chin-up':'Main mission: 3 × 6–8 strict reps. Reach all eights at about 2 RIR before adding 2.5 kg; rebuild reps.',
+  'Farmer carry':'Use the same 40 m distance. Progress total load only when posture and grip stay controlled.',
+  'DB lateral raise':'Maintain shoulder-friendly delt volume; strict reps before weight.',
+  'Hammer curl':'Support arm growth with controlled reps.',
+  'DB triceps extension / kickback':'Support arm growth with a pain-free dumbbell variation.',
+  'Deadlift technique':'Keep this exposure light, about 60–70% of the latest heavy working load, with at least 4 RIR.',
+  'Machine chest press':'Main mission: build all sets to 12 comfortable reps at ~2 RIR, then add the smallest stack increment.',
+  'DB bench press':'Main mission: build all sets to 12 comfortable reps at ~2 RIR, then add the smallest dumbbell increment.',
+  'Seated or cable row':'Smooth full-range reps; add load after reaching the top of the range.',
+  'Ring row':'Keep ring height and foot position consistent; progress to a harder angle when all reps are clean.',
+  'GHD sit-up':'Start with a short, controlled range. Increase range gradually before reps or resistance.',
+  'Hanging knee raise':'Controlled hanging raises, no kip. Progress to a longer lever only once all sets reach 10 comfortable reps.',
+  'Hanging bent-leg raise':'Gradually straighten the knees as you lift. Record consistent range; aim for all sets of 10.',
+  'Hanging straight-leg raise':'Strict straight-leg raises toward hip height, no swing. Build clean reps, not momentum.'
+};
+function usesSimplePlan(week,day){
+  const entry=getSessionLog(week,day);
+  if(entry.planRevision===SIMPLE_REVISION)return true;
+  if(entry.planRevision==='legacy'||hasData(entry))return false;
+  return !(week>=5 && settings.planMode==='imported' && uploadedProgram);
+}
+function coreStageFor(week,day){
+  const own=getSessionLog(week,day).coreStage;
+  if(SIMPLE_CORE_STAGES.includes(own))return own;
+  const earlier=Object.entries(logs).map(([k,e])=>({p:parseLogKey(k),e}))
+    .filter(x=>x.p && x.p.day===day && sessionScore(x.p.week,x.p.day)<sessionScore(week,day) && SIMPLE_CORE_STAGES.includes(x.e.coreStage))
+    .sort((a,b)=>sessionScore(b.p.week,b.p.day)-sessionScore(a.p.week,a.p.day));
+  return earlier[0]?.e.coreStage||SIMPLE_CORE_STAGES[0];
+}
+function simpleExercises(week,day){
+  const easy=isDeload(week),cf=gymTypeForSession(week,day)==='cf';
+  const ex=(name,sets,reps,note)=>({name,sets,reps,note});
+  const core=coreStageFor(week,day);
+  let rows;
+  if(day==='sat'){
+    rows=[
+      ex('Deadlift',easy?2:4,easy?'4–5':'4–6','Main strength lift. Target ~2 RIR; no grinders.'),
+      ex('Strict chin-up technique',easy?1:2,'4–5','Easy bodyweight practice; leave at least 4 RIR. Reduce reps if needed. No added load. Sunday is the main chin-up day.'),
+      ex('Farmer carry',easy?2:3,'40 m','Total load in kg, same 40 m each set. Stop before posture or grip breaks down.'),
+      ex('GHD sit-up',easy?1:2,'6–10','Begin with short, controlled ROM; no aggressive hyperextension or high-volume sets. Use only if comfortable; progress range before reps.')
+    ];
+  }else if(day==='sun'){
+    const arms=cycleForWeek(week)===2?'DB triceps extension / kickback':'Hammer curl';
+    rows=[
+      ex('Weighted / strict chin-up',easy?2:3,easy?'4–6':'6–8','Main skill-strength lift. Strict reps, no kipping; about 2 RIR. Add external weight only after all working sets reach 8 clean reps at bodyweight with ~2 RIR.'),
+      ex('DB lateral raise',easy?2:3,'12–15','Controlled pain-free reps; no shrugging.'),
+      ex(arms,easy?1:3,arms==='Hammer curl'?'8–12':'10–15',arms==='Hammer curl'?'Strict curls, no swinging.':'Use the comfortable DB variation; avoid painful shoulder positions.'),
+      ex(core,easy?2:3,'6–10','Strict hanging raise. Record the chosen skill level, keep the same range and avoid swinging. Change stage only after all sets reach 10 clean, comfortable reps.')
+    ];
+  }else{
+    rows=[
+      ex('Deadlift technique',easy?1:2,'3–5','About 65% of the most recent heavy deadlift working load; at least 4 RIR. Never a second hard hinge session.'),
+      ex(cf?'DB bench press':'Machine chest press',easy?2:4,'8–12','Main upper-body strength lift. Comfortable shoulder-friendly ROM only; ~2 RIR. Stop rather than force painful pressing.'),
+      ex(cf?'Ring row':'Seated or cable row',easy?2:3,'8–12',cf?'Strict body line. Record foot position / ring height in notes for comparable sessions.':'Controlled full ROM, strict reps.'),
+      ex(core,easy?1:2,'6–10','Controlled hanging core practice, not a second hard skill day; stop if hanging irritates the shoulder.')
+    ];
+  }
+  // Keep the installed, clinician-conditional knee prescription, including its set counts and notes.
+  const rehab=importedSession(week,day)?.exercises?.filter(e=>isKneeRehab(e.name))||[];
+  const fallback=ex('Supported wall sit (knee rehab)',easy?1:2,'30–40','Only if already tolerated or clinician-approved. Comfortable shallow knee angle, log seconds, no added load or automatic progression. Symptoms must return to baseline by next morning.');
+  return [...(rehab.length?rehab.map(e=>({...e})): [fallback]),...rows];
+}
+function simpleWarmup(week,day){
+  const common=[['Easy bike','3 min'],['Knee symptom check','Compare with usual baseline'],['Band external rotation','12/side, easy']];
+  if(day==='sat')return [...common,['Hip hinge drill','8–10 reps'],['Deadlift ramp-up','2–3 gradual sets']];
+  if(day==='sun')return [...common,['Serratus wall slide','8 reps'],['Scapular pull-up','5–8 comfortable reps']];
+  return [...common,['Hip hinge drill','8 reps'],['Deadlift ramp-up','1–2 easy sets'],[gymTypeForSession(week,day)==='cf'?'DB bench press ramp-up':'Machine chest press ramp-up','1–2 easy sets']];
+}
+function simpleMainName(day,week){
+  return day==='sat'?'Deadlift':day==='sun'?'Weighted / strict chin-up':gymTypeForSession(week,day)==='cf'?'DB bench press':'Machine chest press';
+}
+function simpleMissionHTML(week,day){
+  const e=getExercises(week,day).find(e=>e.name===simpleMainName(day,week));
+  if(!e)return '';
+  const prev=previousPerformance(e,week,day);
+  const title=day==='sat'?'Heavy deadlift':day==='sun'?'Strict chin-up progression':e.name;
+  return '<section class="card goals-card"><div class="section-kicker goal-text">Today\'s main mission</div><h3>'+escapeHtml(title)+'</h3>'+
+    '<p class="muted small">'+escapeHtml(isDeload(week)?'Deload: consolidate technique, stay well short of failure.':SIMPLE_GOALS[e.name])+'</p>'+
+    (prev?'<div class="exercise-meta">Last working session · W'+prev.week+' · '+escapeHtml(prev.load)+' · '+escapeHtml(prev.reps)+' reps</div>':'<div class="exercise-meta">Establish a comfortable baseline, not a max test.</div>')+
+    '</section>';
+}
+function simpleCoreSwitcherHTML(week,day){
+  if(day==='sat'||!usesSimplePlan(week,day))return '';
+  const entry=getSessionLog(week,day),stage=coreStageFor(week,day);
+  const locked=SIMPLE_CORE_STAGES.some(name=>(entry.exercises?.[name]||[]).some(rowHasData))||entry.completed;
+  return '<section class="card"><label class="section-kicker" for="coreSkillStage">Hanging core skill</label>'+
+    '<select id="coreSkillStage" aria-label="Hanging core skill" '+(locked?'disabled':'')+' style="display:block;width:100%;margin-top:7px;padding:10px">'+
+    SIMPLE_CORE_STAGES.map((name,i)=>'<option value="'+i+'" '+(stage===name?'selected':'')+'>Level '+(i+1)+' · '+escapeHtml(name)+'</option>').join('')+
+    '</select><p class="fine-print">'+(locked?'Skill level is locked for this logged session.':'Select the variation you can control pain-free. Progress only after all sets reach 10 clean reps; no kipping.')+'</p></section>';
+}
+
 function activeProgram(week){
   return week>=5 && week<=12 ? (uploadedProgram || bundledProgram) : null;
 }
@@ -889,6 +995,7 @@ function importedSession(week,day){
   return day==='wed' ? (s[gymTypeForSession(week,day)] || s.regular) : s;
 }
 function getWarmup(week,day){
+  if(usesSimplePlan(week,day))return simpleWarmup(week,day);
   const custom=importedSession(week,day);
   if(custom?.warmup) return custom.warmup.map(x=>[...x]);
   const list=warmups[cycleForWeek(week)][day].map(x=>[...x]);
@@ -910,6 +1017,7 @@ function gymSwitcherHTML(week,day){
   </div>`;
 }
 function getExercises(week, day){
+  if(usesSimplePlan(week,day))return simpleExercises(week,day);
   const custom=importedSession(week,day);
   // Import files contain explicit deload set counts for Weeks 8 and 12.
   // Do not apply the built-in 0.65 factor again.
@@ -984,7 +1092,7 @@ function restSecondsFor(name){
   return 60;
 }
 function weightOptional(name){
-  return /chin-up|Ring row|GHD hip extension|Ab wheel|hanging knee raise|Hollow rock|Band external rotation|Pallof press|Band triceps|wall sit|isometric hold/i.test(name);
+  return /chin-up|Ring row|GHD hip extension|GHD sit-up|Ab wheel|hanging (?:knee|bent-leg|straight-leg) raise|Hollow rock|Band external rotation|Pallof press|Band triceps|wall sit|isometric hold/i.test(name);
 }
 function rowIsComplete(name,row){
   const reps=Number(row?.reps);
@@ -1217,7 +1325,8 @@ function progressionFromLast(e, week, day){
     }
 
     const allTop=reps.every(r=>r>=range.max);
-    if(allTop && minRir>=1){
+    const carryReady=!isCarryExercise(e.name)||!usesSimplePlan(week,day)||profile.rows.length>=e.sets&&profile.rows.every(r=>r.rir!==''&&r.rir!=null&&Number(r.rir)>=2);
+    if(allTop && minRir>=1 && carryReady){
       return {value:roundStep(workingWeight+step,step), referenceWeight:workingWeight, tag:'↑ add load', text:`The working sets at ${workingWeight} kg reached ${range.max}+ reps with at least about 1 RIR. Add the normal load step.`, kind:'log'};
     }
 
@@ -1287,7 +1396,29 @@ function baselineSuggestion(e,week,day){
   if(/GHD hip extension/.test(e.name)) return {value:null,text:'Start with bodyweight. Add a light plate only after 15 controlled reps feel easy.',kind:'rule'};
   return null;
 }
+
+function simpleChinHistory(e,week,day){
+  const a=previousExerciseLog(e.name,week,day);
+  const b=previousExerciseLog('Strict chin-up',week,day);
+  if(a)return a;
+  return b;
+}
+function simpleChinSuggestion(e,week,day){
+  const prev=simpleChinHistory(e,week,day);
+  const rows=(prev?.sets||[]).filter(r=>rowIsComplete(e.name,r));
+  if(!rows.length)return {value:null,kind:'rule',text:'Start bodyweight. Aim for 6–8 clean reps with about 2 RIR.'};
+  const weights=rows.map(r=>numeric(r.weight)||0);
+  const groups=[...new Set(weights)].map(weight=>({weight,rows:rows.filter((r,i)=>weights[i]===weight)})).sort((a,b)=>b.rows.length-a.rows.length||b.weight-a.weight);
+  const g=groups[0],w=g.weight,top=8;
+  const ready=g.rows.length>=3&&g.rows.every(r=>Number(r.reps)>=top&&r.rir!==''&&r.rir!=null&&Number(r.rir)>=2);
+  if(isDeload(week))return {value:w?Math.floor(w*.85/2.5)*2.5:null,kind:'deload',text:'Deload: reduce added load or use bodyweight; easy reps.'};
+  const v=ready?w+2.5:w;
+  return {value:v||null,kind:'rule',text:ready?'All working sets reached 8 with at least 2 RIR. Add 2.5 kg if comfortable.':'Repeat the working load, build clean reps, and log RIR.'};
+}
+
 function suggestedLoad(e,week,day){
+  if(usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up')return simpleChinSuggestion(e,week,day);
+  if(e.name==='Strict chin-up technique')return {value:null,kind:'rule',text:'Easy bodyweight practice, at least 4 RIR. Never increase load.'};
   if(isKneeRehab(e.name)) return {
     value:null, kind:'rule',
     text:'Knee rehab: do not auto-increase load or range. Keep pain at 3/10 or less and symptoms back to baseline by the next morning. Progress stages only with physiotherapist clearance.'
@@ -1298,13 +1429,13 @@ function suggestedLoad(e,week,day){
   }
   return progressionFromLast(e,week,day) || baselineSuggestion(e,week,day);
 }
-function goalFor(e,week){ return activeProgram(week)?.goals?.[e.name] || goalMap[cycleForWeek(week)]?.[e.name] || null; }
+function goalFor(e,week,day){ return day&&usesSimplePlan(week,day)?(SIMPLE_GOALS[e.name]||null):activeProgram(week)?.goals?.[e.name] || goalMap[cycleForWeek(week)]?.[e.name] || null; }
 
 // Grey placeholders are today's suggested load/reps.
 // Last week's actual load/reps are displayed separately above the set grid.
 function setTargets(e, week, day, entry){
   const sug=suggestedLoad(e,week,day);
-  const prevInfo=previousExerciseLog(e.name,week,day);
+  const prevInfo=usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up'?simpleChinHistory(e,week,day):previousExerciseLog(e.name,week,day);
   const prev=(prevInfo?.sets||[]).filter(rowHasData);
   const range=repRange(e.reps);
   const saved=entry.exercises?.[e.name]||[];
@@ -1327,6 +1458,25 @@ function setTargets(e, week, day, entry){
 
     let targetWeight=suggestedWorkingWeight ?? prevW ?? null;
     let targetRep=range?.min ?? prevR ?? null;
+
+    if(usesSimplePlan(week,day)&&e.name==='Strict chin-up technique'){
+      out.push({weight:ownW??null,reps:ownR??(deload?3:4)});continue;
+    }
+    if(usesSimplePlan(week,day)&&e.name==='Deadlift technique'){
+      const light=numeric(sug?.value);
+      const w=deload&&prevW?Math.min(prevW,light??prevW):light;
+      out.push({weight:ownW??w,reps:ownR??(deload?3:5)});continue;
+    }
+    if(usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up'){
+      const w=numeric(sug?.value);
+      const same=(prevW||0)===(w||0);
+      let reps=deload?4:6;
+      if(!deload&&same&&prevR){
+        reps=Math.max(6,Math.min(8,prevR));
+        if(prevR<8&&!repBumpUsed){reps=Math.min(8,reps+1);repBumpUsed=true;}
+      }
+      out.push({weight:ownW??w,reps:ownR??reps});continue;
+    }
 
     // Tendon rehabilitation is clinician- and symptom-guided, never algorithmically progressed.
     // For timed holds the reps input records seconds, not repetition count.
@@ -1555,17 +1705,18 @@ function renderToday(){
       </div>
     </section>
     ${beforeStart?'':missedHTML('')}
-    ${programFocusHTML(clampWeek(nw))}
-    ${activeProgram(clampWeek(nw)) ? programRulesHTML(clampWeek(nw)) : '<div class="callout warn"><strong>Joint rules:</strong> shoulder pain stays at 2/10 or less. No landmine press, dips, push-ups or free-weight chest pressing for now. No squats, lunges, running or jumping.</div>'}
+    ${programFocusHTML(clampWeek(nw),nd)}
+    ${(activeProgram(clampWeek(nw))||usesSimplePlan(clampWeek(nw),nd)) ? programRulesHTML(clampWeek(nw),nd) : '<div class="callout warn"><strong>Joint rules:</strong> shoulder pain stays at 2/10 or less. No landmine press, dips, push-ups or free-weight chest pressing for now. No squats, lunges, running or jumping.</div>'}
     ${backupReminderHTML()}`;
 }
 
-function programRulesHTML(week){
-  const rules=activeProgram(week)?.rehabRules;
+function programRulesHTML(week,day){
+  const rules=activeProgram(week)?.rehabRules || (day&&usesSimplePlan(week,day)?bundledProgram.rehabRules:null);
   if(!rules) return '';
   return `<div class="callout warn"><strong>Knee rehabilitation:</strong> pain no greater than ${escapeHtml(rules.maxPainDuringExercise)}/10. ${escapeHtml(rules.nextMorning)} ${escapeHtml(rules.progression)} ${escapeHtml(rules.avoid)}</div>`;
 }
-function programFocusHTML(week){
+function programFocusHTML(week,day){
+  if(day&&usesSimplePlan(week,day))return '<section class="card cycle-card"><div class="section-kicker">Strength + skills · Week '+week+'</div><h3>One main mission per workout</h3><p class="muted small">Four main movements, knee rehab and a short KB finisher. Strength deloads every fourth programme week; KB blocks rotate every third week.</p></section>';
   const program=activeProgram(week), cycle=cycles[cycleForWeek(week)-1];
   return `<section class="card cycle-card"><div class="section-kicker">${program?'Weeks 5–12':'Current focus'}</div><h3>${escapeHtml(program?.name || cycle.name)}</h3><p class="muted small">${escapeHtml(program?.description || cycle.focus)}</p></section>`;
 }
@@ -1577,8 +1728,8 @@ function warmupHTML(week,day,log){
     <div class="warmup-list">${list.map(([n,d],i)=>`<div class="warmup-row"><span class="warmup-num">${i+1}</span><div><strong>${movementTitleHTML(n)}</strong><div class="exercise-meta">${escapeHtml(d)}</div></div></div>`).join('')}</div>
   </details>`;
 }
-function sessionGoalsHTML(week, exercises){
-  const goals=exercises.map(e=>({name:e.name,goal:goalFor(e,week)})).filter(x=>x.goal);
+function sessionGoalsHTML(week, exercises,day){
+  const goals=exercises.map(e=>({name:e.name,goal:goalFor(e,week,day)})).filter(x=>x.goal);
   if(!goals.length) return '';
   return `<details class="card goals-card"><summary><div><div class="section-kicker goal-text">Goals this session</div><strong>${goals.map(g=>escapeHtml(g.name)).join(' · ')}</strong></div>${icon('chev','chev')}</summary>
     <div class="goal-list">${goals.map(g=>`<div class="session-goal"><strong>${escapeHtml(g.name)}</strong><div class="exercise-meta">${escapeHtml(g.goal)}</div></div>`).join('')}</div></details>`;
@@ -1625,9 +1776,10 @@ function sessionHTML(week,day,{context='program', swapped=false, scheduled=null}
       <div class="hero-progress"><div class="bar"><span id="setsBar" style="width:${pct}%"></span></div><span id="setsLabel">${done}/${total} sets</span></div>
       ${links}
     </section>
-    ${programRulesHTML(week)}
+    ${programRulesHTML(week,day)}
     ${warmupHTML(week,day,log)}
-    ${sessionGoalsHTML(week,ex)}
+    ${usesSimplePlan(week,day)?simpleMissionHTML(week,day):sessionGoalsHTML(week,ex,day)}
+    ${simpleCoreSwitcherHTML(week,day)}
     <div class="section-title">Workout</div>
     <div class="hint-row"><span>Grey numbers are today's suggested load/reps. Tap ${icon('check')} to log them, or type your own.</span><span>RIR = clean reps left before failure. If joint pain appears, reduce load/range or stop and note it.</span></div>
     <section class="card exercise-list">${ex.map((e,i)=>exerciseHTML(week,day,e,i,log,i===firstOpen)).join('')}</section>
@@ -1658,9 +1810,9 @@ function suggestionHTML(sug, hidden){
     <div class="sug-text">${escapeHtml(sug.text)}</div></div>`;
 }
 function previousPerformance(e,week,day){
-  const prev=previousExerciseLog(e.name,week,day);
+  const prev=usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up'?simpleChinHistory(e,week,day):previousExerciseLog(e.name,week,day);
   if(!prev) return null;
-  const rows=(prev.sets||[]).filter(rowHasData).slice(0,e.sets);
+  const rows=(prev.sets||[]).filter(rowHasData);
   if(!rows.length) return null;
   const reps=rows.map(r=>Number(r.reps)).filter(n=>Number.isFinite(n)&&n>0);
   const weights=rows.map(r=>numeric(r.weight));
@@ -1681,10 +1833,15 @@ function liveProgressionGuidance(e,week,day,entry){
   if(isKneeRehab(e.name)) return 'Log pain and check your knee the following morning. Do not increase range or resistance automatically; move to a new stage only after clinician approval.';
   const range=repRange(e.reps);
   if(!range) return '';
+  if(e.name==='Strict chin-up technique'||e.name==='Deadlift technique')return 'Technique only: stay at least 4 RIR; no load or rep progression here.';
   if(isDeload(week)){
     return 'Deload week: follow the reduced grey targets, keep the reps easy, and leave about 3–4 RIR. Do not progress load or reps this week.';
   }
   const rows=(entry.exercises?.[e.name]||[]).slice(0,e.sets).filter(r=>rowIsComplete(e.name,r));
+  if(usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up')return rows.length>=e.sets&&rows.every(r=>Number(r.reps)>=8&&r.rir!==''&&r.rir!=null&&Number(r.rir)>=2)&&rows.every(r=>(numeric(r.weight)||0)===(numeric(rows[0].weight)||0))?'All sets reached 8 with at least 2 RIR. Add 2.5 kg next time if shoulder and technique stay comfortable.':'Build to 3 × 8 strict reps at the same load with at least 2 RIR. Log RIR; do not force weighted reps.';
+  if(SIMPLE_CORE_STAGES.includes(e.name)&&usesSimplePlan(week,day))return 'Progress controlled reps at this skill level. Once all sets reach 10 clean, pain-free reps, choose the next level on a future workout.';
+  if(e.name==='GHD sit-up')return 'Build comfortable range first, then clean reps. No forced end range or added weight.';
+  if(e.name==='Farmer carry'&&usesSimplePlan(week,day))return 'Keep the distance fixed at 40 m. Increase total load only when all carries are controlled with grip and posture in reserve.';
   const step=loadStep(e.name);
 
   if(!rows.length){
@@ -1743,7 +1900,7 @@ function progressionPanelHTML(e,week,day,entry){
 function exerciseHTML(week,day,e,index,log,open){
   const saved=log.exercises?.[e.name] || [];
   const enc=encodeURIComponent(e.name);
-  const goal=goalFor(e,week);
+  const goal=goalFor(e,week,day);
   const sug=suggestedLoad(e,week,day);
   const targets=setTargets(e,week,day,log);
   const done=exerciseComplete(e,log);
@@ -1794,7 +1951,9 @@ function bindSessionInputs(week,day){
   const byName=Object.fromEntries(exercises.map(e=>[e.name,e]));
   const field=(enc,s,f)=>app.querySelector(`[data-ex="${enc}"][data-set="${s}"][data-field="${f}"]`);
   const persistInputs=()=>{
-    const entry=getSessionLog(week,day); entry.exercises=entry.exercises||{};
+    const entry=getSessionLog(week,day);
+    if(usesSimplePlan(week,day)){entry.planRevision=SIMPLE_REVISION;if(day!=='sat')entry.coreStage=coreStageFor(week,day);}
+    entry.exercises=entry.exercises||{};
     app.querySelectorAll('[data-ex]').forEach(inp=>{
       const ex=decodeURIComponent(inp.dataset.ex), set=Number(inp.dataset.set), f=inp.dataset.field;
       entry.exercises[ex]=entry.exercises[ex]||[]; entry.exercises[ex][set]=entry.exercises[ex][set]||{};
@@ -1802,6 +1961,13 @@ function bindSessionInputs(week,day){
     });
     entry.notes=document.getElementById('sessionNotes')?.value||'';
     logs[key]=entry; saveJSON(STORAGE.logs,logs); return entry;
+  };
+  const coreSelect=document.getElementById('coreSkillStage');
+  if(coreSelect)coreSelect.onchange=()=>{
+    const stage=SIMPLE_CORE_STAGES[Number(coreSelect.value)];if(!stage)return;
+    const entry=getSessionLog(week,day);
+    if(entry.completed||SIMPLE_CORE_STAGES.some(name=>(entry.exercises?.[name]||[]).some(rowHasData)))return;
+    const saved=persistInputs();saved.planRevision=SIMPLE_REVISION;saved.coreStage=stage;logs[key]=saved;saveJSON(STORAGE.logs,logs);render();
   };
   bindKBFinisher(week,day,persistInputs);
   const updateHeroProgress=(entry)=>{
@@ -2034,7 +2200,7 @@ function renderProgram(){
       const l=getSessionLog(selectedWeek,d);
       return `<button class="day-btn ${selectedDay===d?'active':''}" data-day="${d}"><span>${dayLabel(d)}${l.completed?' ✓':''}</span><small>${formatShortDate(sessionDate(selectedWeek,d))}</small></button>`;
     }).join('')}</div>
-    ${programFocusHTML(selectedWeek)}
+    ${programFocusHTML(selectedWeek,selectedDay)}
     ${sessionHTML(selectedWeek,selectedDay,{context:'program'})}`;
   app.querySelectorAll('[data-week]').forEach(b=>b.onclick=()=>{selectedWeek=Number(b.dataset.week);render();});
   app.querySelectorAll('[data-day]').forEach(b=>b.onclick=()=>{selectedDay=b.dataset.day;render();});
@@ -2049,7 +2215,7 @@ function liftSeries(lift){
     .sort((a,b)=>sessionScore(a.p.week,a.p.day)-sessionScore(b.p.week,b.p.day))
     .forEach(({p,e})=>{
       lift.names.forEach(name=>{
-        const rows=(e.exercises?.[name]||[]).filter(r=>rowIsComplete(name,r));
+        const rows=(e.exercises?.[name]||[]).filter(r=>rowIsComplete(name,r)&&(!lift.bodyweightOnly||!numeric(r.weight)));
         if(!rows.length) return;
         if(lift.mode==='reps'){
           const best=rows.reduce((a,r)=>Number(r.reps)>Number(a.reps)?r:a,rows[0]);
@@ -2087,17 +2253,20 @@ function liftTrendsHTML(){
   }).join('')}</div><p class="fine-print">Best set per session. Deload weeks are left out so they don't look like drops.</p>`;
 }
 function targetSummary(){
-  const b=settings.baselines||{}; const bw=profileWeight();
-  const chin=numeric(b.chinupMax)||8;
-  const dl=numeric(b.deadlift5RM);
-  const farmer=numeric(b.farmerCarryTotal)||roundStep(bw*0.70,5);
-  const chest=numeric(b.chestPress)||35;
-  return [
-    {name:'Strict chin-up', value:`${chin} → ${chin+2} reps`, note:`Cycle 1 target. 12-week stretch: ${chin+3}–${chin+5} clean reps.`},
-    {name:'Deadlift', value:dl?`${dl} → ${roundStep(dl*1.05,2.5)}+ kg`:'Calibrate in Week 1', note:dl?'Comfortable 5RM target for Cycle 1.':'The first suggested load is deliberately conservative; your logged RIR sets the real baseline.'},
-    {name:'Farmer carry', value:`${farmer} → ${roundStep(farmer*1.10,5)}+ kg`, note:'Total load. Build toward 10–20% more over the program at the same distance.'},
-    {name:'Chest press', value:`${chest} kg → 4×12`, note:'Pain-free reps first, then increase the machine load.'}
+  const cur=clampWeek(getProgramWeek(new Date()));
+  const specs=[
+    {name:'Deadlift',names:['Deadlift'],mode:'load',note:'Build to 4 × 6 clean reps at ~2 RIR, then add load.'},
+    {name:'Strict chin-up',names:['Strict chin-up','Weighted / strict chin-up'],mode:'reps',bodyweightOnly:true,note:'Build to 3 × 8 clean reps at ~2 RIR, then add external load.'},
+    {name:'Weighted chin-up',names:['Weighted / strict chin-up'],mode:'load',note:'Added weight only. Progress reps first.'},
+    {name:'Machine chest press',names:['Machine chest press'],mode:'load',note:'4 × 12 pain-free at ~2 RIR, then increase the stack.'},
+    {name:'DB bench press',names:['DB bench press'],mode:'load',note:'4 × 12 pain-free, then smallest DB increment. Per hand.'},
+    {name:'Farmer carry',names:['Farmer carry'],mode:'load',note:'Compare controlled carries over a fixed 40 m.'}
   ];
+  const out=specs.map(t=>({...t,value:liftSeries(t).at(-1)?.label||'Set your baseline'}));
+  const stage=coreStageFor(cur,'sun');
+  const skill=liftSeries({names:[stage],mode:'reps'}).at(-1);
+  out.push({name:'Hanging core skill',value:'Level '+(SIMPLE_CORE_STAGES.indexOf(stage)+1)+(skill?' · '+skill.label:''),note:stage+' · build to clean sets of 10 before progressing.'});
+  return out;
 }
 function weeklySummaryHTML(){
   const rows=Array.from({length:12},(_,i)=>{ const week=i+1; return {week,...weeklyWorkload(week),...weeklyTrainingTime(week)}; })
@@ -2140,9 +2309,9 @@ function renderProgress(){
       <div class="hero-progress"><div class="bar"><span style="width:${completed/36*100}%"></span></div><span>${cur<1?'Not started':cur>12?'Finished':`Week ${cur}`}</span></div>
       <p class="hero-note">Clean reps and calm joints matter more than maxing out.</p>
     </section>
-    <div class="section-title">Lift trends</div>
+    <div class="section-title">Strength & skill progress</div>
     ${liftTrendsHTML()}
-    <div class="section-title">Targets</div>
+    <div class="section-title">Next milestones</div>
     <section class="card"><div class="target-grid">${targetSummary().map(t=>`<div class="target-card"><strong>${t.name}</strong><div class="target-value">${t.value}</div><div class="target-note">${t.note}</div></div>`).join('')}</div></section>
     <div class="section-title">Weekly volume & time</div>
     <section class="card">${weeklySummaryHTML()}<p class="fine-print">Volume is load × reps. Per-hand dumbbell loads are doubled, chin-ups include bodyweight, and carries are counted separately in kg·m. Compare weeks within the same cycle.</p></section>
@@ -2304,9 +2473,9 @@ function validProgram(d){
 function updateProgramStatus(){
   const el=document.getElementById('programStatus');
   if(!el) return;
-  el.textContent=uploadedProgram
-    ? uploadedProgram.name+' · Weeks '+uploadedProgram.startWeek+'–'+uploadedProgram.endWeek+' loaded. Existing training logs unchanged.'
-    : bundledProgram.name+' · Built-in Weeks 5–12. Weeks 1–4 and existing logs unchanged.';
+  el.textContent=settings.planMode==='imported'&&uploadedProgram
+    ? uploadedProgram.name+' · Applies to unstarted Weeks 5–12 workouts. Existing logs retained.'
+    : 'Strength + skills · simplified programme for unstarted workouts. Existing logged workouts and knee rehabilitation retained.';
 }
 function importProgram(ev){
   const file=ev.target.files?.[0];
@@ -2318,6 +2487,7 @@ function importProgram(ev){
       if(!validProgram(d)) throw new Error('invalid programme');
       if(!confirm('Import '+d.name+' for Weeks 5–12? Your workout logs, benchmarks and settings will remain unchanged.')) return;
       uploadedProgram=d;
+      settings.planMode='imported';saveJSON(STORAGE.settings,settings);
       saveJSON(STORAGE.program,uploadedProgram);
       settingsDialog.close();
       toast('Programme imported');
@@ -2332,6 +2502,7 @@ function restoreBuiltInProgram(){
   if(!uploadedProgram) return;
   if(!confirm('Restore the built-in workout programme? Your training logs will remain saved.')) return;
   uploadedProgram=null;
+  settings.planMode='simplified';saveJSON(STORAGE.settings,settings);
   localStorage.removeItem(STORAGE.program);
   settingsDialog.close(); toast('Built-in programme restored'); render();
 }
