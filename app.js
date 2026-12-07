@@ -1,6 +1,6 @@
 // The only place the version lives: index.html shows it and the service worker
 // cache is keyed on it, so bump this one line for each release.
-const APP_VERSION = '5.27';
+const APP_VERSION = '5.28';
 
 const STORAGE = {
   settings: 'trainingApp.settings.v1',
@@ -770,8 +770,8 @@ function workoutImageIndex(week,day){
 function workoutImageUrl(week,day){
   return WORKOUT_IMAGES[workoutImageIndex(week,day)];
 }
-function workoutCoverHTML(week,day){
-  const title=`${dayLabel(day)} · ${sessionName(week,day)}`;
+function workoutCoverHTML(week,day,displayDate=sessionDisplayDate(week,day)){
+  const title=`${weekdayLabel(displayDate)} · ${sessionName(week,day)}`;
   return `<section class="workout-cover">
     <img src="${workoutImageUrl(week,day)}" alt="" loading="eager" decoding="async" fetchpriority="high" referrerpolicy="no-referrer"
       onerror="this.closest('.workout-cover')?.classList.add('image-failed');this.remove()">
@@ -810,6 +810,20 @@ function originalProgramWeek(date){
 }
 function stripTime(d){ return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime(); }
 function formatDate(d){ return new Intl.DateTimeFormat(undefined,{weekday:'short',month:'short',day:'numeric'}).format(d); }
+// The workout slot (sat/sun/wed) is a programme identity, not a calendar weekday.
+// A moved or manually logged session must use its real date for display.
+function weekdayLabel(d){ return new Intl.DateTimeFormat(undefined,{weekday:'long'}).format(d); }
+function recordedSessionDate(entry){
+  for(const stamp of [entry?.startedAt,entry?.endedAt,entry?.finishedAt,entry?.lastSetAt]){
+    if(!stamp)continue;
+    const d=new Date(stamp);
+    if(Number.isFinite(d.getTime()))return d;
+  }
+  return null;
+}
+function sessionDisplayDate(week,day,entry=getSessionLog(week,day)){
+  return recordedSessionDate(entry)||sessionDate(week,day);
+}
 function formatShortDate(d){ return new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'}).format(d); }
 function dateKey(d){ return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
 function sessionDate(week, day){
@@ -852,7 +866,7 @@ function openScheduleMove(){
   const dialog=document.getElementById('scheduleDialog');
   const available=programmeSessions().filter(s=>!hasData(getSessionLog(s.week,s.day)));
   const select=document.getElementById('moveFrom');
-  select.innerHTML=available.map(s=>`<option value="${logKey(s.week,s.day)}">W${s.week} · ${dayLabel(s.day)} · ${formatDate(sessionDate(s.week,s.day))}</option>`).join('');
+  select.innerHTML=available.map(s=>`<option value="${logKey(s.week,s.day)}">W${s.week} · ${formatDate(sessionDate(s.week,s.day))} · ${escapeHtml(sessionName(s.week,s.day))}</option>`).join('');
   // Prefer the oldest recent missed workout (e.g. Saturday before Sunday).
   const missed=missedSessions(new Date(),21).reverse()[0];
   if(missed) select.value=logKey(missed.week,missed.day);
@@ -866,7 +880,7 @@ function updateSchedulePreview(){
   try{
     const plan=scheduleMovePlan(document.getElementById('moveFrom').value,document.getElementById('resumeDate').value);
     button.disabled=!plan.some(s=>s.from!==s.to);
-    preview.innerHTML=`<p>${plan.length} unstarted workouts. Logged workouts stay on their existing dates.</p><ol>${plan.map(s=>`<li>W${s.week} · ${dayLabel(s.day)}: ${formatDate(parseLocalDate(s.from))} → <strong>${formatDate(parseLocalDate(s.to))}</strong></li>`).join('')}</ol>`;
+    preview.innerHTML=`<p>${plan.length} unstarted workouts. Logged workouts stay on their existing dates.</p><ol>${plan.map(s=>`<li>W${s.week} · ${escapeHtml(sessionName(s.week,s.day))}: ${formatDate(parseLocalDate(s.from))} → <strong>${formatDate(parseLocalDate(s.to))}</strong></li>`).join('')}</ol>`;
   }catch(error){ button.disabled=true; preview.textContent=error.message; }
 }
 function applyScheduleMove(event){
@@ -1011,7 +1025,7 @@ function getWarmup(week,day){
 function gymSwitcherHTML(week,day){
   if(day!=='wed') return '';
   const type=gymTypeForSession(week,day);
-  return `<div class="gym-switcher" role="group" aria-label="Wednesday gym">
+  return `<div class="gym-switcher" role="group" aria-label="Gym type">
     <button type="button" class="${type==='regular'?'active':''}" data-gym-type="regular">Regular gym</button>
     <button type="button" class="${type==='cf'?'active':''}" data-gym-type="cf">CF gym</button>
   </div>`;
@@ -1621,7 +1635,7 @@ function missedHTML(excludeKey){
   const list=missedSessions().filter(m=>logKey(m.week,m.day)!==excludeKey);
   if(!list.length) return '';
   return `<section class="card missed-card"><div class="section-kicker warn-text">Missed recently</div>${list.map(m=>`
-    <div class="missed-row"><div><strong>W${m.week} · ${dayLabel(m.day)}</strong><div class="exercise-meta">${sessionName(m.week,m.day)} · ${formatDate(m.date)}</div></div>
+    <div class="missed-row"><div><strong>W${m.week} · ${weekdayLabel(m.date)}</strong><div class="exercise-meta">${sessionName(m.week,m.day)} · ${formatDate(m.date)}</div></div>
     <button type="button" class="secondary compact" data-choose="${m.week}-${m.day}">Do today</button></div>`).join('')}<button type="button" class="secondary full" data-move-program>Move remaining programme</button></section>`;
 }
 function backupReminderHTML(){
@@ -1674,7 +1688,7 @@ function openChooser(){
   chooserDialog.querySelector('.chooser-list').innerHTML=opts.map(o=>{
     const l=getSessionLog(o.week,o.day);
     const badge=l.completed?'<span class="badge good">Done</span>':o.note?`<span class="badge warn">${o.note}</span>`:hasData(l)?'<span class="badge warn">Started</span>':`<span class="badge">${formatShortDate(sessionDate(o.week,o.day))}</span>`;
-    return `<button type="button" class="chooser-item" data-pick="${o.week}-${o.day}"><div><strong>W${o.week} · ${dayLabel(o.day)}</strong><span>${sessionName(o.week,o.day)}${isDeload(o.week)?' · deload':''}</span></div>${badge}</button>`;
+    return `<button type="button" class="chooser-item" data-pick="${o.week}-${o.day}"><div><strong>W${o.week} · ${formatDate(sessionDisplayDate(o.week,o.day,l))}</strong><span>${sessionName(o.week,o.day)}${isDeload(o.week)?' · deload':''}</span></div>${badge}</button>`;
   }).join('');
   chooserDialog.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{ const [w,d]=b.dataset.pick.split('-'); chooseSession(Number(w),d); });
   chooserDialog.showModal();
@@ -1706,7 +1720,7 @@ function renderToday(){
     <section class="card hero">
       <div class="hero-kicker">${beforeStart?`Program starts in ${daysAway} day${daysAway===1?'':'s'}`:'Rest day'}</div>
       <div class="big-number">${formatDate(next)}</div>
-      <p class="hero-note">Next: Week ${nw} · ${dayLabel(nd)} · ${sessionName(nw,nd)}</p>
+      <p class="hero-note">Next: Week ${nw} · ${sessionName(nw,nd)}</p>
       <div class="hero-actions">
         <button type="button" class="hero-btn" data-open-session="${nw}-${nd}">Preview workout</button>
         ${beforeStart?'':'<button type="button" class="ghost-btn" data-open-chooser>Train today instead</button>'}
@@ -1746,7 +1760,10 @@ function sessionHTML(week,day,{context='program', swapped=false, scheduled=null}
   const cycleNo=cycleForWeek(week), ex=getExercises(week,day), log=getSessionLog(week,day);
   const {done,total}=setCounts(week,day,log);
   const started=!!log.startedAt;
-  const dateText=context==='today'?formatDate(new Date()):formatDate(sessionDate(week,day));
+  const plannedDate=sessionDate(week,day);
+  const displayDate=recordedSessionDate(log)||(context==='today'?new Date():plannedDate);
+  const dateText=formatDate(displayDate);
+  const differentDate=dateKey(displayDate)!==dateKey(plannedDate);
   const firstOpen=ex.findIndex(e=>!exerciseComplete(e,log));
   const pct=total?Math.round(done/total*100):0;
   let clockBtn='';
@@ -1754,14 +1771,15 @@ function sessionHTML(week,day,{context='program', swapped=false, scheduled=null}
     ? `<button type="button" class="ghost-btn" id="resetSessionTimer">Reset</button>`
     : `<button type="button" class="hero-btn" id="startSessionTimer">Start warm-up</button>`;
   const links = context==='today' ? `<div class="hero-links">
-      ${swapped && scheduled ? `<button type="button" class="link-btn" id="backToSchedule">Back to ${dayLabel(scheduled.day)}'s session</button>` : swapped ? `<button type="button" class="link-btn" id="backToSchedule">Clear swap</button>` : ''}
+      ${swapped && scheduled ? `<button type="button" class="link-btn" id="backToSchedule">Back to scheduled workout</button>` : swapped ? `<button type="button" class="link-btn" id="backToSchedule">Clear swap</button>` : ''}
       <button type="button" class="link-btn" data-open-chooser>${icon('swap')}Switch session</button></div>` : '';
   return `
     ${gymSwitcherHTML(week,day)}
-    ${workoutCoverHTML(week,day)}
+    ${workoutCoverHTML(week,day,displayDate)}
     <section class="card hero">
       <div class="hero-top"><div class="hero-kicker">${dateText} · Week ${week} · Cycle ${cycleNo}${isDeload(week)?' · Deload':''}</div><span class="badge ${log.completed?'good':'on-dark'}">${log.completed?'✓ Done':'~60 min'}</span></div>
-      <h2 class="hero-title">${dayLabel(day)} · ${sessionName(week,day)}</h2>
+      <h2 class="hero-title">${sessionName(week,day)}</h2>
+      ${differentDate?`<p class="hero-note">Scheduled: ${formatDate(plannedDate)}</p>`:''}
       <p class="hero-note">${progressionNote(week)}</p>
       <div class="hero-clock">
         <div><div class="clock-value" id="sessionElapsed">0:00</div><div class="clock-detail" id="sessionTimeDetail"></div></div>
@@ -2183,7 +2201,7 @@ function showSummary(week,day){
   const change=prevWl && prevWl.tonnage>0 && wl.tonnage>0 ? (wl.tonnage-prevWl.tonnage)/prevWl.tonnage*100 : null;
   const bests=sessionBests(week,day,entry);
   summaryDialog.querySelector('.summary-body').innerHTML=`
-    <div class="section-kicker">Week ${week} · ${dayLabel(day)} · ${sessionName(week,day)}</div>
+    <div class="section-kicker">Week ${week} · ${formatDate(sessionDisplayDate(week,day,entry))} · ${sessionName(week,day)}</div>
     <h2 style="margin:4px 0 14px">Workout complete</h2>
     <div class="stat-grid">
       <div class="stat"><span>Time</span><strong>${dur?formatDuration(dur):'—'}</strong></div>
@@ -2206,8 +2224,8 @@ function renderProgram(){
       return `<button class="week-pill ${selectedWeek===w?'active':''} ${w===cur?'current':''} ${all?'complete':''}" data-week="${w}">W${w}${isDeload(w)?'<small>deload</small>':''}</button>`;
     }).join('')}</div>
     <div class="day-grid">${DAYS.map(d=>{
-      const l=getSessionLog(selectedWeek,d);
-      return `<button class="day-btn ${selectedDay===d?'active':''}" data-day="${d}"><span>${dayLabel(d)}${l.completed?' ✓':''}</span><small>${formatShortDate(sessionDate(selectedWeek,d))}</small></button>`;
+      const l=getSessionLog(selectedWeek,d), date=sessionDisplayDate(selectedWeek,d,l);
+      return `<button class="day-btn ${selectedDay===d?'active':''}" data-day="${d}"><span>${weekdayLabel(date)}${l.completed?' ✓':''}</span><small>${formatShortDate(date)}</small></button>`;
     }).join('')}</div>
     ${programFocusHTML(selectedWeek,selectedDay)}
     ${sessionHTML(selectedWeek,selectedDay,{context:'program'})}`;
@@ -2339,7 +2357,7 @@ function renderProgress(){
 function renderHistory(){
   pageTitle.textContent='History';
   const items=Object.entries(logs).map(([k,e])=>({...parseLogKey(k),entry:e})).filter(x=>x.week && hasData(x.entry));
-  items.forEach(x=>{ const iso=x.entry.finishedAt||x.entry.endedAt||x.entry.lastSetAt||x.entry.startedAt; x.date=iso?new Date(iso):sessionDate(x.week,x.day); });
+  items.forEach(x=>{ x.date=sessionDisplayDate(x.week,x.day,x.entry); });
   items.sort((a,b)=>(b.date-a.date) || (sessionScore(b.week,b.day)-sessionScore(a.week,a.day)));
   if(!items.length){
     app.innerHTML=`<section class="card"><div class="empty">No sessions logged yet. Your finished workouts will appear here.</div></section>`;
@@ -2350,7 +2368,7 @@ function renderHistory(){
     const wl=entryWorkload(x.entry), {done,total}=setCounts(x.week,x.day,x.entry), dur=sessionDurationMs(x.entry,false);
     return `<button type="button" class="card history-card" data-open-session="${x.week}-${x.day}">
       <div class="history-top"><span>${formatDate(x.date)}</span><span class="badge ${x.entry.completed?'good':'warn'}">${x.entry.completed?'Done':'In progress'}</span></div>
-      <div class="history-title">W${x.week} · ${dayLabel(x.day)} · ${sessionName(x.week,x.day)}</div>
+      <div class="history-title">W${x.week} · ${sessionName(x.week,x.day)}</div>
       <div class="history-stats"><span>${done}/${total} sets</span><span>${dur?formatDuration(dur):'not timed'}</span>${wl.tonnage?`<span>${fmtKg(wl.tonnage)} kg</span>`:''}</div>
       ${x.entry.finisher&&kbPlan(x.week,x.day)?'<div class="history-notes">KB · '+escapeHtml(kbScoreText(kbPlan(x.week,x.day),kbRecord(x.entry,kbPlan(x.week,x.day))))+'</div>':''}
       ${x.entry.notes?`<div class="history-notes">${escapeHtml(x.entry.notes)}</div>`:''}
