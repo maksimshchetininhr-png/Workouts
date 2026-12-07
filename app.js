@@ -1,6 +1,6 @@
 // The only place the version lives: index.html shows it and the service worker
 // cache is keyed on it, so bump this one line for each release.
-const APP_VERSION = '5.28';
+const APP_VERSION = '5.29';
 
 const STORAGE = {
   settings: 'trainingApp.settings.v1',
@@ -477,15 +477,39 @@ function kbPreviousText(week,day,p,r){
   const best=comps.reduce((a,b)=>!a||kbRank(p,b)>kbRank(p,a)?b:a,null);
   return 'Last: W'+last.week+' · '+kbScoreText(p,last.record)+(best?' | Best at '+best.weightKg+' kg: '+kbScoreText(p,best):'');
 }
+
+/* Specific exercise demonstrations, including independent links inside complexes. */
+const KB_VIDEO_DEMOS = [
+  {pattern:/dead-stop cleans?/i,label:'Dead-stop kettlebell clean',url:'https://www.youtube.com/watch?v=-qRJt0Dil-o'},
+  {pattern:/dead-stop swings?/i,label:'Dead-stop kettlebell swing',url:'https://www.originalkettlebell.com/en-us/exercise/kettlebell-dead-stop-swing'},
+  {pattern:/hand-to-hand swings?/i,label:'Hand-to-hand swing — Lebe Stark',url:'https://www.youtube.com/watch?v=ae6nV6pFRG4&t=412s'},
+  {pattern:/single-arm swings?/i,label:'Single-arm kettlebell swing',url:'https://www.youtube.com/watch?v=I0aqlPSIlC8'},
+  {pattern:/Russian swings?/i,label:'Two-hand Russian swing',url:'https://patient.info/video/russian-kettlebell-swing'},
+  {pattern:/cleans?/i,label:'Single-arm kettlebell clean',url:'https://www.youtube.com/watch?v=rndZDA3vUnU&t=110s'},
+  {pattern:/waist passes/i,label:'Around-the-body kettlebell pass',url:'https://us.physitrack.com/home-exercise-video/around-the-body-kettlebell-pass'},
+  {pattern:/supported one-arm KB rows?/i,label:'Bench-supported kettlebell row',url:'https://us.physitrack.com/home-exercise-video/kettlebell-row'},
+  {pattern:/glute bridges?/i,label:'Kettlebell floor glute bridge',url:'https://www.youtube.com/watch?v=-EXktk7bwSU'},
+  {pattern:/dead-bug heel taps/i,label:'Kettlebell dead bug (demo: arms extended; use bell close to chest as prescribed)',url:'https://www.joy2move.net/exercises/dead-bug-kettlebell'}
+];
+function kbMovementHTML(station){
+  return station.split(' + ').map(part=>{
+    const demo=KB_VIDEO_DEMOS.find(v=>v.pattern.test(part));
+    const safe=escapeHtml(part);
+    if(!demo)return safe;
+    const label=escapeHtml('Watch '+demo.label);
+    return '<a class="movement-link" href="'+escapeHtml(demo.url)+'" target="_blank" rel="noopener noreferrer" aria-label="'+label+'" title="'+label+'" style="display:inline;white-space:normal;text-decoration:underline;text-underline-offset:3px">'+safe+' <span class="video-indicator" aria-hidden="true">'+icon('play')+'</span></a>';
+  }).join(' + ');
+}
+
 function kbFinisherHTML(week,day,entry){
   const p=kbPlan(week,day);if(!p)return '';
   const r=kbRecord(entry,p),easy=isDeload(week);
-  const stations=p.stations.map((station,i)=>'<li><b>'+(p.mode==='EMOM'?'Min '+(i+1):String(i+1))+'.</b> '+escapeHtml(station)+'</li>').join('');
+  const stations=p.stations.map((station,i)=>'<li><b>'+(p.mode==='EMOM'?'Min '+(i+1):String(i+1))+'.</b> '+kbMovementHTML(station)+'</li>').join('');
   const mode=p.mode==='EMOM'?'Repeat the sequence '+(p.minutes/p.stations.length)+' times. Rest for the remainder of each minute.':'Repeat in order at a controlled pace; stop at '+p.cap+' rounds, even if time remains.';
   const max=p.mode==='EMOM'?p.minutes:p.cap;
   return '<div class="section-title">KB finisher</div><section class="card kb-finisher">'+
     '<div class="kb-top"><div><div class="section-kicker">KB block '+p.block+' · W'+p.firstWeek+'–'+p.lastWeek+'</div><h3>'+escapeHtml(p.name)+'</h3></div><span class="badge">'+p.mode+' · '+p.minutes+' min</span></div>'+
-    '<p class="muted small">'+escapeHtml(p.why)+'</p><ol class="kb-stations">'+stations+'</ol>'+
+    '<p class="muted small">'+escapeHtml(p.why)+'</p><p class="fine-print">Tap any movement to watch its technique video.</p><ol class="kb-stations">'+stations+'</ol>'+
     '<p class="small muted">'+escapeHtml(mode)+' One light bell; leave at least 15–20 seconds of rest on EMOM minutes. Aim for RPE 6–7, not exhaustion.</p>'+
     (easy?'<div class="callout warn"><strong>Deload:</strong> use a lighter bell and half the prescribed reps (or 1–2 easy rounds); rest for the remaining time. No benchmark.</div>':'')+
     '<p class="fine-print">Only perform pain-free, previously tolerated movements. Test swings/cleans light before timing them. Stop if knee or shoulder symptoms increase, or technique deteriorates; skip if needed.</p>'+
