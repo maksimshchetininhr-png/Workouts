@@ -1,6 +1,6 @@
 // The only place the version lives: index.html shows it and the service worker
 // cache is keyed on it, so bump this one line for each release.
-const APP_VERSION = '5.24';
+const APP_VERSION = '5.25';
 
 const STORAGE = {
   settings: 'trainingApp.settings.v1',
@@ -412,6 +412,165 @@ function deepSettings(raw){
   return out;
 }
 
+
+/* KB conditioning: one repeatable prescription per training day per 3-week block. */
+const KB_BLOCKS = [
+  {
+    sat:{name:'Clean technique',mode:'EMOM',minutes:6,stations:['8 waist passes (4 each direction)','4 light dead-stop cleans (2 per side)','8 KB floor glute bridges'],why:'After heavy deadlifts and carries: low-volume clean practice, no hard swings or extra carries.'},
+    sun:{name:'Swing engine',mode:'EMOM',minutes:6,stations:['10 two-hand Russian swings','8 waist passes (4 each direction)','4 cleans (2 per side)'],why:'A moderate hinge-based conditioning dose after upper-body skill work, without more pressing or heavy pulling.'},
+    wed:{name:'Swing & clean',mode:'AMRAP',minutes:6,stations:['8 two-hand Russian swings','4 cleans (2 per side)','6 waist passes (3 each direction)'],roundReps:18,cap:4,why:'A short dynamic complex after upper strength and posterior-chain work; cap the volume.'}
+  },
+  {
+    sat:{name:'Precision & control',mode:'EMOM',minutes:6,stations:['6 KB floor glute bridges','4 light dead-stop cleans (2 per side)','6 dead-bug heel taps (3 per side, bell close to chest)'],why:'Controlled low-volume technique and trunk work; no additional heavy hinge or grip work.'},
+    sun:{name:'Switch & row',mode:'EMOM',minutes:8,stations:['8 hand-to-hand swings','6 light supported one-arm KB rows (3 per side)','4 cleans (2 per side)','8 waist passes (4 each direction)'],why:'Mix moderate swing practice with a small dose of supported horizontal pulling, without hard unsupported rows.'},
+    wed:{name:'One-arm flow',mode:'EMOM',minutes:8,stations:['4 single-arm swings + 2 cleans, left arm','4 single-arm swings + 2 cleans, right arm'],why:'A smooth single-bell complex with limited repetitions, alternating arms and resting every minute.'}
+  },
+  {
+    sat:{name:'Reset & brace',mode:'EMOM',minutes:6,stations:['6 light dead-stop swings (reset each rep)','8 waist passes (4 each direction)','6 dead-bug heel taps (3 per side, bell close to chest)'],why:'Only twelve easy swings in total after the heavy strength session; prioritize crisp technique.'},
+    sun:{name:'Hand-switch flow',mode:'AMRAP',minutes:6,stations:['8 hand-to-hand swings','4 cleans (2 per side)','6 waist passes (3 each direction)'],roundReps:18,cap:4,why:'Conditioning without extra pressing; capped to respect recovery from Saturday.'},
+    wed:{name:'Four-station engine',mode:'EMOM',minutes:8,stations:['8 two-hand Russian swings','4 cleans (2 per side)','8 waist passes (4 each direction)','6 dead-bug heel taps (3 per side, bell close to chest)'],why:'A mixed conditioning block with alternating dynamic and lower-fatigue stations rather than more heavy rows or presses.'}
+  },
+  {
+    sat:{name:'Clean & control',mode:'EMOM',minutes:6,stations:['4 light cleans (2 per side) + 6 waist passes (3 each direction)','6 KB floor glute bridges + 6 dead-bug heel taps (3 per side)'],why:'A controlled skill finisher with only twelve cleans and no high-volume swings.'},
+    sun:{name:'Swing variations',mode:'EMOM',minutes:8,stations:['8 two-hand Russian swings','6 hand-to-hand swings','4 cleans (2 per side)','6 light supported one-arm KB rows (3 per side)'],why:'Practice two swing variations, with a small horizontal pulling dose and plenty of rest.'},
+    wed:{name:'Single-bell ladder flow',mode:'AMRAP',minutes:8,stations:['6 single-arm swings (3 per side)','6 cleans (3 per side)','8 waist passes (4 each direction)'],roundReps:20,cap:4,why:'A repeatable single-bell complex with no extra carries, pressing or heavy rows.'}
+  }
+];
+function kbPlan(week,day){
+  const block=Math.floor((week-1)/3);
+  const p=KB_BLOCKS[block]?.[day];
+  return p ? {...p,block:block+1,id:'kb-v1-'+(block+1)+'-'+day,firstWeek:block*3+1,lastWeek:block*3+3} : null;
+}
+function kbRecord(entry,p){
+  return entry?.finisher?.id===p?.id ? entry.finisher : {};
+}
+function kbScoreText(p,r){
+  if(r.status==='skipped') return 'Skipped';
+  if(r.status!=='done') return 'Not logged';
+  const score=p.mode==='EMOM' ? r.rounds+'/'+p.minutes+' minutes' : r.rounds+' rounds + '+(r.extraReps||0)+' reps';
+  return score+' · '+r.weightKg+' kg'+(r.effort?' · RPE '+r.effort:'')+(r.scaled?' · easy / scaled':'');
+}
+function kbComparableScores(week,day,p,weight){
+  const records=[];
+  for(let w=p.firstWeek;w<week;w++){
+    const r=kbRecord(getSessionLog(w,day),p);
+    if(r.status==='done' && !r.scaled && !isDeload(w) && Number(r.weightKg)===Number(weight)) records.push(r);
+  }
+  return records;
+}
+function kbRank(p,r){return p.mode==='EMOM'?Number(r.rounds):Number(r.rounds)*p.roundReps+Number(r.extraReps||0);}
+function kbPreviousText(week,day,p,r){
+  const prior=[];
+  for(let w=p.firstWeek;w<week;w++){
+    const old=kbRecord(getSessionLog(w,day),p);
+    if(old.status==='done'&&!old.scaled&&!isDeload(w))prior.push({week:w,record:old});
+  }
+  if(!prior.length)return 'First benchmark in this block. Start light, then repeat the same bell.';
+  const last=prior.at(-1), comps=kbComparableScores(week,day,p,r.weightKg||last.record.weightKg);
+  const best=comps.reduce((a,b)=>!a||kbRank(p,b)>kbRank(p,a)?b:a,null);
+  return 'Last: W'+last.week+' · '+kbScoreText(p,last.record)+(best?' | Best at '+best.weightKg+' kg: '+kbScoreText(p,best):'');
+}
+function kbFinisherHTML(week,day,entry){
+  const p=kbPlan(week,day);if(!p)return '';
+  const r=kbRecord(entry,p),easy=isDeload(week);
+  const stations=p.stations.map((station,i)=>'<li><b>'+(p.mode==='EMOM'?'Min '+(i+1):String(i+1))+'.</b> '+escapeHtml(station)+'</li>').join('');
+  const mode=p.mode==='EMOM'?'Repeat the sequence '+(p.minutes/p.stations.length)+' times. Rest for the remainder of each minute.':'Repeat in order at a controlled pace; stop at '+p.cap+' rounds, even if time remains.';
+  const max=p.mode==='EMOM'?p.minutes:p.cap;
+  return '<div class="section-title">KB finisher</div><section class="card kb-finisher">'+
+    '<div class="kb-top"><div><div class="section-kicker">KB block '+p.block+' · W'+p.firstWeek+'–'+p.lastWeek+'</div><h3>'+escapeHtml(p.name)+'</h3></div><span class="badge">'+p.mode+' · '+p.minutes+' min</span></div>'+
+    '<p class="muted small">'+escapeHtml(p.why)+'</p><ol class="kb-stations">'+stations+'</ol>'+
+    '<p class="small muted">'+escapeHtml(mode)+' One light bell; leave at least 15–20 seconds of rest on EMOM minutes. Aim for RPE 6–7, not exhaustion.</p>'+
+    (easy?'<div class="callout warn"><strong>Deload:</strong> use a lighter bell and half the prescribed reps (or 1–2 easy rounds); rest for the remaining time. No benchmark.</div>':'')+
+    '<p class="fine-print">Only perform pain-free, previously tolerated movements. Test swings/cleans light before timing them. Stop if knee or shoulder symptoms increase, or technique deteriorates; skip if needed.</p>'+
+    '<div class="kb-status">'+escapeHtml(kbPreviousText(week,day,p,r))+'</div>'+
+    '<div class="kb-clock"><div id="kbTime">'+fmtRest(p.minutes*60)+'</div><div id="kbCue" class="muted small">Ready</div>'+
+    '<div class="kb-actions"><button type="button" class="primary compact" id="kbStart" '+(entry.completed||r.status==='done'?'disabled':'')+'>Start WOD</button><button type="button" class="secondary compact" id="kbReset" '+(entry.completed?'disabled':'')+'>Reset timer</button></div></div>'+
+    '<div class="kb-fields"><label>KB weight (kg)<input id="kbWeight" type="number" inputmode="decimal" min="0.5" step="0.5" value="'+escapeHtml(r.weightKg??'')+'"></label>'+
+    '<label>'+(p.mode==='EMOM'?'Completed minutes':'Completed rounds')+'<input id="kbRounds" type="number" inputmode="numeric" min="0" max="'+max+'" step="1" value="'+escapeHtml(r.rounds??'')+'"></label>'+
+    (p.mode==='AMRAP'?'<label>Extra reps<input id="kbExtra" type="number" inputmode="numeric" min="0" max="'+(p.roundReps-1)+'" step="1" value="'+escapeHtml(r.extraReps??'')+'"></label>':'')+
+    '<label>Effort (RPE 1–10)<input id="kbEffort" type="number" inputmode="numeric" min="1" max="10" step="1" value="'+escapeHtml(r.effort??'')+'"></label></div>'+
+    '<label class="kb-scale"><input type="checkbox" id="kbScaled" '+(easy||r.scaled?'checked ':'')+(easy?'disabled':'')+'>Easy / modified session (not a benchmark)</label>'+
+    '<div class="kb-actions"><button type="button" class="primary compact" id="kbSave">Save score</button><button type="button" class="secondary compact" id="kbSkip">'+(r.status==='done'?'Remove score / skip':'Skip finisher')+'</button></div>'+
+    '<div class="kb-status" id="kbStatus">'+escapeHtml(kbScoreText(p,r))+'</div></section>';
+}
+function kbTimerEnd(entry,p,at=Date.now()){
+  const start=Number(kbRecord(entry,p).timerStartedAt);
+  return Number.isFinite(start)&&start>0 ? Math.min(at,start+p.minutes*60000) : null;
+}
+function updateKBClock(){
+  if(!activeSession)return;
+  const {week,day}=activeSession,p=kbPlan(week,day);
+  const clock=document.getElementById('kbTime'),cue=document.getElementById('kbCue');
+  if(!p||!clock||!cue)return;
+  const entry=getSessionLog(week,day),r=kbRecord(entry,p),start=Number(r.timerStartedAt);
+  const elapsed=start>0?Math.max(0,(Date.now()-start)/1000):0;
+  const remain=Math.max(0,Math.ceil(p.minutes*60-elapsed));
+  clock.textContent=fmtRest(remain);
+  if(!start)cue.textContent=r.status==='done'?'Score saved':r.status==='skipped'?'Skipped':'Ready';
+  else if(remain===0)cue.textContent='Time! Save your score.';
+  else if(p.mode==='EMOM')cue.textContent='Minute '+(Math.floor(elapsed/60)+1)+' · '+p.stations[Math.floor(elapsed/60)%p.stations.length];
+  else cue.textContent='Controlled pace · maximum '+p.cap+' rounds';
+  const b=document.getElementById('kbStart');if(b)b.disabled=!!start||entry.completed||r.status==='done';
+}
+function bindKBFinisher(week,day,persistInputs){
+  const p=kbPlan(week,day),key=logKey(week,day);
+  if(!p)return;
+  const el=id=>document.getElementById(id);
+  const start=el('kbStart'),reset=el('kbReset'),save=el('kbSave'),skip=el('kbSkip');
+  if(!start||!reset||!save||!skip)return;
+  const persist=(entry,r)=>{entry.finisher={...r,id:p.id};logs[key]=entry;saveJSON(STORAGE.logs,logs);};
+  const finishTiming=(entry,r)=>{
+    if(entry.completed)return;
+    const end=kbTimerEnd(entry,p);
+    if(end!==null){
+      const previous=new Date(entry.endedAt||entry.lastSetAt||entry.startedAt||0).getTime();
+      entry.endedAt=new Date(Math.max(end,Number.isFinite(previous)?previous:0)).toISOString();
+    }
+  };
+  start.onclick=()=>{
+    const entry=persistInputs(),old=kbRecord(entry,p);
+    if(entry.completed||old.timerStartedAt||old.status==='done')return;
+    if(!allSetsComplete(week,day,entry)&&!confirm('Some strength sets are not logged. Start the finisher anyway?'))return;
+    const at=Date.now();
+    entry.startedAt ||= new Date(at).toISOString();
+    entry.endedAt=null;
+    clearRestTimer();
+    persist(entry,{...old,timerStartedAt:at,status:'running'});
+    updateKBClock();updateSessionClock();syncWakeLock();
+  };
+  reset.onclick=()=>{
+    const entry=getSessionLog(week,day),r=kbRecord(entry,p);
+    if(entry.completed||!r.timerStartedAt)return;
+    if(!confirm('Reset the finisher timer?'))return;
+    finishTiming(entry,r);
+    const next={...r,status:r.status==='running'?'pending':r.status};delete next.timerStartedAt;
+    persist(entry,next);updateKBClock();updateSessionClock();syncWakeLock();
+  };
+  save.onclick=()=>{
+    const weight=Number(el('kbWeight').value),roundText=el('kbRounds').value,rounds=Number(roundText);
+    const extra=Number(el('kbExtra')?.value||0),effortText=el('kbEffort').value,effort=effortText===''?null:Number(effortText);
+    const max=p.mode==='EMOM'?p.minutes:p.cap;
+    if(!Number.isFinite(weight)||weight<=0||roundText===''||!Number.isInteger(rounds)||rounds<0||rounds>max){toast('Enter the bell weight and a valid score');return;}
+    if(p.mode==='AMRAP'&&(!Number.isInteger(extra)||extra<0||extra>=p.roundReps||(rounds===max&&extra>0))){toast('Enter valid extra reps within the round cap');return;}
+    if(effort!==null&&(!Number.isInteger(effort)||effort<1||effort>10)){toast('RPE must be 1–10');return;}
+    const entry=persistInputs(),old=kbRecord(entry,p);
+    if(old.timerStartedAt&&Date.now()<Number(old.timerStartedAt)+p.minutes*60000&&!confirm('Finish the WOD timer early and save this score as scaled?'))return;
+    const early=!!old.timerStartedAt&&Date.now()<Number(old.timerStartedAt)+p.minutes*60000;
+    finishTiming(entry,old);
+    const scaled=isDeload(week)||el('kbScaled').checked||early;
+    persist(entry,{status:'done',weightKg:weight,rounds,extraReps:p.mode==='AMRAP'?extra:0,effort,scaled,completedAt:nowISO()});
+    const comps=kbComparableScores(week,day,p,weight),best=comps.reduce((a,b)=>Math.max(a,kbRank(p,b)),0);
+    render();toast(!scaled&&comps.length&&kbRank(p,entry.finisher)>best?'New KB best!':'KB score saved');
+  };
+  skip.onclick=()=>{
+    const entry=persistInputs(),old=kbRecord(entry,p);
+    if(old.status==='done'&&!confirm('Remove the saved KB score and mark this finisher skipped?'))return;
+    finishTiming(entry,old);persist(entry,{status:'skipped',scaled:true,completedAt:nowISO()});
+    render();toast('Finisher skipped');
+  };
+  updateKBClock();
+}
+
 let settings = deepSettings(loadJSON(STORAGE.settings, null));
 let logs = loadJSON(STORAGE.logs, {});
 let benchmarks = loadJSON(STORAGE.benchmarks, {});
@@ -774,7 +933,7 @@ function sessionScore(week, day){ return (week-1)*3+dayOrder(day); }
 function getSessionLog(week, day){ return logs[logKey(week,day)] || {exercises:{}, notes:'', completed:false, startedAt:null, lastSetAt:null, endedAt:null}; }
 function rowHasData(r){ return !!r && ((r.weight!=null && r.weight!=='') || (r.reps!=null && r.reps!=='')); }
 function hasData(entry){
-  return !!entry && (!!entry.startedAt || !!entry.completed || Object.values(entry.exercises||{}).some(sets=>(sets||[]).some(rowHasData)));
+  return !!entry && (!!entry.startedAt || !!entry.completed || entry.finisher?.status==='done' || Object.values(entry.exercises||{}).some(sets=>(sets||[]).some(rowHasData)));
 }
 function nowISO(){ return new Date().toISOString(); }
 function formatClock(iso){
@@ -806,7 +965,8 @@ function formatDuration(ms){
 function fmtRest(sec){ return `${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`; }
 function sessionDurationMs(entry, live=true){
   if(!entry?.startedAt) return null;
-  const end=entry.endedAt || entry.lastSetAt || (live?new Date().toISOString():null);
+  const running=entry.finisher?.status==='running'&&Number(entry.finisher.timerStartedAt)>0;
+  const end=entry.endedAt || (running&&live?new Date().toISOString():null) || entry.lastSetAt || (live?new Date().toISOString():null);
   return end ? Math.max(0,new Date(end)-new Date(entry.startedAt)) : null;
 }
 function isKneeRehab(name){ return /\(knee rehab\)/i.test(name); }
@@ -944,8 +1104,8 @@ function updateSessionClock(){
 }
 function ensureTimerTick(){
   if(timerTickHandle) clearInterval(timerTickHandle);
-  timerTickHandle=setInterval(()=>{ updateSessionClock(); updateRestTimerDock(); syncWakeLock(); },1000);
-  updateSessionClock(); updateRestTimerDock();
+  timerTickHandle=setInterval(()=>{ updateSessionClock(); updateKBClock(); updateRestTimerDock(); syncWakeLock(); },1000);
+  updateSessionClock(); updateKBClock(); updateRestTimerDock();
 }
 
 // ---------- load suggestions ----------
@@ -1471,6 +1631,7 @@ function sessionHTML(week,day,{context='program', swapped=false, scheduled=null}
     <div class="section-title">Workout</div>
     <div class="hint-row"><span>Grey numbers are today's suggested load/reps. Tap ${icon('check')} to log them, or type your own.</span><span>RIR = clean reps left before failure. If joint pain appears, reduce load/range or stop and note it.</span></div>
     <section class="card exercise-list">${ex.map((e,i)=>exerciseHTML(week,day,e,i,log,i===firstOpen)).join('')}</section>
+    ${kbFinisherHTML(week,day,log)}
     <div class="section-title">Notes</div>
     <section class="card">
       <textarea id="sessionNotes" placeholder="Energy, shoulder/knee response, anything to change next time...">${escapeHtml(log.notes||'')}</textarea>
@@ -1642,6 +1803,7 @@ function bindSessionInputs(week,day){
     entry.notes=document.getElementById('sessionNotes')?.value||'';
     logs[key]=entry; saveJSON(STORAGE.logs,logs); return entry;
   };
+  bindKBFinisher(week,day,persistInputs);
   const updateHeroProgress=(entry)=>{
     const {done,total}=setCounts(week,day,entry);
     const bar=document.getElementById('setsBar'), lbl=document.getElementById('setsLabel');
@@ -1674,7 +1836,7 @@ function bindSessionInputs(week,day){
     card.open=false;
     const next=[...app.querySelectorAll('details.exercise')].find(c=>!c.classList.contains('done'));
     if(next){ next.open=true; setTimeout(()=>next.scrollIntoView({behavior:'smooth',block:'start'}),80); }
-    else document.getElementById('finishBtn')?.scrollIntoView({behavior:'smooth',block:'center'});
+    else (document.querySelector('.kb-finisher') || document.getElementById('finishBtn'))?.scrollIntoView({behavior:'smooth',block:'start'});
   };
   const registerSet=(name,s)=>{
     const entry=persistInputs();
@@ -1693,7 +1855,7 @@ function bindSessionInputs(week,day){
         toast('Session timer started now (warm-up not timed)');
       }
       entry.lastSetAt=stamp;
-      if(allSetsComplete(week,day,entry)){ entry.endedAt=stamp; clearRestTimer(); toast('All sets logged. Tap Finish workout.'); }
+      if(allSetsComplete(week,day,entry)){ entry.endedAt=stamp; clearRestTimer(); toast('All strength sets logged. KB finisher next.'); }
       else { entry.endedAt=null; startRestTimer(name,s,restSecondsFor(name)); }
       logs[key]=entry; saveJSON(STORAGE.logs,logs);
     }
@@ -1791,8 +1953,15 @@ function bindSessionInputs(week,day){
     }
     const {done,total}=setCounts(week,day,entry);
     if(done<total && !confirm(`${total-done} of ${total} sets aren't logged. Finish anyway?`)) return;
+    if(kbPlan(week,day)&&getSessionLog(week,day).finisher?.status==='running'&&!confirm('The KB timer is running or its score is not saved. Finish without a score?')) return;
     entry.completed=true; entry.finishedAt=nowISO();
-    if(entry.startedAt) entry.endedAt=entry.lastSetAt||entry.finishedAt;
+    if(entry.startedAt){
+      const times=[entry.endedAt,entry.lastSetAt].filter(Boolean).map(x=>new Date(x).getTime()).filter(Number.isFinite);
+      const p=kbPlan(week,day),kbEnd=p?kbTimerEnd(entry,p):null;
+      if(kbEnd!==null)times.push(kbEnd);
+      entry.endedAt=times.length?new Date(Math.max(...times)).toISOString():entry.finishedAt;
+    }
+    if(entry.finisher?.status==='running'){delete entry.finisher.timerStartedAt;entry.finisher.status='skipped';entry.finisher.scaled=true;}
     logs[key]=entry; saveJSON(STORAGE.logs,logs); clearRestTimer();
     render(); window.scrollTo(0,0); showSummary(week,day);
   };
@@ -1847,6 +2016,7 @@ function showSummary(week,day){
       <div class="stat"><span>Volume</span><strong>${wl.tonnage?fmtKg(wl.tonnage)+' kg':'—'}</strong>${change!==null?`<em class="${change>=0?'up':'down'}">${change>=0?'+':''}${change.toFixed(0)}% vs W${week-1}</em>`:''}</div>
     </div>
     ${bests.length?`<div class="settings-section">New bests</div>${bests.map(b=>`<div class="pr-row">${icon('check')}<div><strong>${escapeHtml(b.name)}</strong><span>${b.text}</span></div></div>`).join('')}`:''}
+    ${entry.finisher&&kbPlan(week,day)?'<div class="settings-section">KB finisher</div><p class="small">'+escapeHtml(kbScoreText(kbPlan(week,day),kbRecord(entry,kbPlan(week,day))))+'</p>':''}
     ${isDeload(week)?'<p class="muted small">Deload week: lower volume is the point.</p>':''}
     ${entry.notes?`<div class="settings-section">Notes</div><p class="muted small">${escapeHtml(entry.notes)}</p>`:''}`;
   summaryDialog.showModal();
@@ -2004,6 +2174,7 @@ function renderHistory(){
       <div class="history-top"><span>${formatDate(x.date)}</span><span class="badge ${x.entry.completed?'good':'warn'}">${x.entry.completed?'Done':'In progress'}</span></div>
       <div class="history-title">W${x.week} · ${dayLabel(x.day)} · ${sessionName(x.week,x.day)}</div>
       <div class="history-stats"><span>${done}/${total} sets</span><span>${dur?formatDuration(dur):'not timed'}</span>${wl.tonnage?`<span>${fmtKg(wl.tonnage)} kg</span>`:''}</div>
+      ${x.entry.finisher&&kbPlan(x.week,x.day)?'<div class="history-notes">KB · '+escapeHtml(kbScoreText(kbPlan(x.week,x.day),kbRecord(x.entry,kbPlan(x.week,x.day))))+'</div>':''}
       ${x.entry.notes?`<div class="history-notes">${escapeHtml(x.entry.notes)}</div>`:''}
     </button>`;
   }).join('');
