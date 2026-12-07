@@ -1,6 +1,6 @@
 // The only place the version lives: index.html shows it and the service worker
 // cache is keyed on it, so bump this one line for each release.
-const APP_VERSION = '5.29';
+const APP_VERSION = '5.30';
 
 const STORAGE = {
   settings: 'trainingApp.settings.v1',
@@ -443,10 +443,25 @@ const KB_BLOCKS = [
     wed:{name:'Single-bell ladder flow',mode:'AMRAP',minutes:8,stations:['6 single-arm swings (3 per side)','6 cleans (3 per side)','8 waist passes (4 each direction)'],roundReps:20,cap:4,why:'A repeatable single-bell complex with no extra carries, pressing or heavy rows.'}
   }
 ];
+// Preserve already logged/timed v1 workouts, and never compare different prescriptions.
+const KB_DURATION_UPDATES = {
+  '1-sun':{minutes:10,stations:[...KB_BLOCKS[0].sun.stations,'6 dead-bug heel taps (3 per side, bell close to chest)','Rest / easy breathing']},
+  '1-wed':{minutes:8,cap:5},
+  '2-sun':{minutes:10,stations:[...KB_BLOCKS[1].sun.stations,'Rest / easy breathing']},
+  '3-sun':{minutes:10,cap:5},
+  '4-sun':{minutes:10,stations:[...KB_BLOCKS[3].sun.stations,'Rest / easy breathing']}
+};
 function kbPlan(week,day){
   const block=Math.floor((week-1)/3);
   const p=KB_BLOCKS[block]?.[day];
-  return p ? {...p,block:block+1,id:'kb-v1-'+(block+1)+'-'+day,firstWeek:block*3+1,lastWeek:block*3+3} : null;
+  if(!p)return null;
+  const key=(block+1)+'-'+day;
+  const legacyId='kb-v1-'+key;
+  const entry=getSessionLog(week,day);
+  const change=KB_DURATION_UPDATES[key];
+  const keepLegacy=entry.finisher?.id===legacyId || (entry.completed && !entry.finisher?.id);
+  const updated=!!change&&!keepLegacy;
+  return {...p,...(updated?change:{}),block:block+1,id:(updated?'kb-v2-':'kb-v1-')+key,firstWeek:block*3+1,lastWeek:block*3+3};
 }
 function kbRecord(entry,p){
   return entry?.finisher?.id===p?.id ? entry.finisher : {};
@@ -472,7 +487,7 @@ function kbPreviousText(week,day,p,r){
     const old=kbRecord(getSessionLog(w,day),p);
     if(old.status==='done'&&!old.scaled&&!isDeload(w))prior.push({week:w,record:old});
   }
-  if(!prior.length)return 'First benchmark in this block. Start light, then repeat the same bell.';
+  if(!prior.length)return 'First benchmark for this prescription. Start light, then repeat the same bell and duration.';
   const last=prior.at(-1), comps=kbComparableScores(week,day,p,r.weightKg||last.record.weightKg);
   const best=comps.reduce((a,b)=>!a||kbRank(p,b)>kbRank(p,a)?b:a,null);
   return 'Last: W'+last.week+' · '+kbScoreText(p,last.record)+(best?' | Best at '+best.weightKg+' kg: '+kbScoreText(p,best):'');
@@ -505,12 +520,13 @@ function kbFinisherHTML(week,day,entry){
   const p=kbPlan(week,day);if(!p)return '';
   const r=kbRecord(entry,p),easy=isDeload(week);
   const stations=p.stations.map((station,i)=>'<li><b>'+(p.mode==='EMOM'?'Min '+(i+1):String(i+1))+'.</b> '+kbMovementHTML(station)+'</li>').join('');
-  const mode=p.mode==='EMOM'?'Repeat the sequence '+(p.minutes/p.stations.length)+' times. Rest for the remainder of each minute.':'Repeat in order at a controlled pace; stop at '+p.cap+' rounds, even if time remains.';
+  const mode=p.mode==='EMOM'?'Repeat the sequence '+(p.minutes/p.stations.length)+' times. Rest for the remainder of each minute. Count programmed rest minutes as completed.':'Repeat in order at a controlled pace; stop at '+p.cap+' rounds, even if time remains.';
   const max=p.mode==='EMOM'?p.minutes:p.cap;
+  const effort=easy?'easy technique only (RPE 4–5)':day==='sun'?'RPE 7–8':day==='wed'?'RPE 7':'RPE 6–7';
   return '<div class="section-title">KB finisher</div><section class="card kb-finisher">'+
     '<div class="kb-top"><div><div class="section-kicker">KB block '+p.block+' · W'+p.firstWeek+'–'+p.lastWeek+'</div><h3>'+escapeHtml(p.name)+'</h3></div><span class="badge">'+p.mode+' · '+p.minutes+' min</span></div>'+
     '<p class="muted small">'+escapeHtml(p.why)+'</p><p class="fine-print">Tap any movement to watch its technique video.</p><ol class="kb-stations">'+stations+'</ol>'+
-    '<p class="small muted">'+escapeHtml(mode)+' One light bell; leave at least 15–20 seconds of rest on EMOM minutes. Aim for RPE 6–7, not exhaustion.</p>'+
+    '<p class="small muted">'+escapeHtml(mode)+' One light bell; leave at least 15–20 seconds of rest on EMOM minutes. Aim for '+effort+', not exhaustion.</p>'+
     (easy?'<div class="callout warn"><strong>Deload:</strong> use a lighter bell and half the prescribed reps (or 1–2 easy rounds); rest for the remaining time. No benchmark.</div>':'')+
     '<p class="fine-print">Only perform pain-free, previously tolerated movements. Test swings/cleans light before timing them. Stop if knee or shoulder symptoms increase, or technique deteriorates; skip if needed.</p>'+
     '<div class="kb-status">'+escapeHtml(kbPreviousText(week,day,p,r))+'</div>'+
