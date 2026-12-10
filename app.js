@@ -1,6 +1,6 @@
 // The only place the version lives: index.html shows it and the service worker
 // cache is keyed on it, so bump this one line for each release.
-const APP_VERSION = '5.30';
+const APP_VERSION = '5.31';
 
 const STORAGE = {
   settings: 'trainingApp.settings.v1',
@@ -361,7 +361,8 @@ function icon(name, cls=''){
 }
 
 function videosForMovement(name){
-  const key=movementVideoAliases[name] || name;
+  const base=name==='Deadlift volume'?'Deadlift':name==='Chin-up volume'?'Strict chin-up':name;
+  const key=movementVideoAliases[base] || base;
   return movementVideos[key] || [];
 }
 function movementTitleHTML(name){
@@ -388,7 +389,9 @@ const benchmarkRows = [
 ];
 
 const trendLifts = [
-  {label:'Deadlift', names:['Deadlift'], mode:'load'},
+  {label:'Deadlift strength', names:['Deadlift'], mode:'load'},
+  {label:'Deadlift volume', names:['Deadlift volume'], mode:'load'},
+  {label:'Chin-up volume (BW)', names:['Chin-up volume'], mode:'reps',bodyweightOnly:true},
   {label:'Strict chin-up (BW)', names:['Strict chin-up','Weighted / strict chin-up'], mode:'reps',bodyweightOnly:true},
   {label:'Weighted chin-up (+kg)', names:['Weighted / strict chin-up'], mode:'load'},
   {label:'Machine chest press', names:['Machine chest press'], mode:'load'},
@@ -791,7 +794,7 @@ function isDeload(w){ return phaseForWeek(w)===4; }
 function dayKeyFromDate(d){ return ({6:'sat',0:'sun',3:'wed'})[d.getDay()] || null; }
 function dayLabel(k){ return ({sat:'Saturday',sun:'Sunday',wed:'Wednesday'})[k]; }
 function dayOrder(k){ return ({sat:0,sun:1,wed:2})[k] ?? 0; }
-function sessionName(week, day){ return usesSimplePlan(week,day)?SIMPLE_NAMES[day]:dayNames[cycleForWeek(week)][day]; }
+function sessionName(week, day){ return usesSimplePlan(week,day)?(day==='wed'&&!usesVolumePlan(week,day)?'Upper strength + deadlift technique':SIMPLE_NAMES[day]):dayNames[cycleForWeek(week)][day]; }
 const WORKOUT_IMAGES = [
   'https://images.unsplash.com/photo-1723627635098-42d4a8b0952b?auto=format&fit=crop&w=1280&h=720&q=80',
   'https://images.unsplash.com/photo-1682530679202-a478ce18f924?auto=format&fit=crop&w=1280&h=720&q=80',
@@ -943,12 +946,15 @@ function gymTypeForSession(week,day){
 }
 
 /* Strength + skills: replace only unstarted sessions, preserve historical prescriptions. */
-const SIMPLE_REVISION = 'strength-skills-v1';
+const SIMPLE_REVISION = 'strength-skills-v2';
+const SIMPLE_LEGACY_REVISION = 'strength-skills-v1';
 const SIMPLE_CORE_STAGES = ['Hanging knee raise','Hanging bent-leg raise','Hanging straight-leg raise'];
-const SIMPLE_NAMES = {sat:'Deadlift strength',sun:'Chin-up + core skill',wed:'Upper strength + deadlift technique'};
+const SIMPLE_NAMES = {sat:'Deadlift strength',sun:'Chin-up + core skill',wed:'Upper strength + deadlift volume'};
 const SIMPLE_GOALS = {
   'Deadlift':'Main mission: 4 × 4–6 clean reps. Build to all sixes at ~2 RIR, then add a small load step.',
   'Strict chin-up technique':'Easy practice only. Keep at least 4 RIR so Sunday is the main pulling day.',
+  'Chin-up volume':'Two strict working sets, aim for 8–12 reps with 2–3 RIR. Start with fewer reps if necessary; no failure before Sunday.',
+  'Deadlift volume':'Three moderate working sets of 8–10 with 2–3 RIR. Progress this day separately from heavy deadlifts.',
   'Weighted / strict chin-up':'Main mission: 3 × 6–8 strict reps. Reach all eights at about 2 RIR before adding 2.5 kg; rebuild reps.',
   'Farmer carry':'Use the same 40 m distance. Progress total load only when posture and grip stay controlled.',
   'DB lateral raise':'Maintain shoulder-friendly delt volume; strict reps before weight.',
@@ -966,9 +972,16 @@ const SIMPLE_GOALS = {
 };
 function usesSimplePlan(week,day){
   const entry=getSessionLog(week,day);
-  if(entry.planRevision===SIMPLE_REVISION)return true;
+  if(entry.planRevision===SIMPLE_REVISION||entry.planRevision===SIMPLE_LEGACY_REVISION)return true;
   if(entry.planRevision==='legacy'||hasData(entry))return false;
   return !(week>=5 && settings.planMode==='imported' && uploadedProgram);
+}
+function simpleRevisionFor(week,day){
+  const entry=getSessionLog(week,day);
+  return entry.planRevision===SIMPLE_LEGACY_REVISION&&hasData(entry)?SIMPLE_LEGACY_REVISION:SIMPLE_REVISION;
+}
+function usesVolumePlan(week,day){
+  return usesSimplePlan(week,day)&&simpleRevisionFor(week,day)===SIMPLE_REVISION;
 }
 function coreStageFor(week,day){
   const own=getSessionLog(week,day).coreStage;
@@ -979,28 +992,28 @@ function coreStageFor(week,day){
   return earlier[0]?.e.coreStage||SIMPLE_CORE_STAGES[0];
 }
 function simpleExercises(week,day){
-  const easy=isDeload(week),cf=gymTypeForSession(week,day)==='cf';
+  const easy=isDeload(week),cf=gymTypeForSession(week,day)==='cf',volume=usesVolumePlan(week,day);
   const ex=(name,sets,reps,note)=>({name,sets,reps,note});
   const core=coreStageFor(week,day);
   let rows;
   if(day==='sat'){
     rows=[
       ex('Deadlift',easy?2:4,easy?'4–5':'4–6','Main strength lift. Target ~2 RIR; no grinders.'),
-      ex('Strict chin-up technique',easy?1:2,'4–5','Easy bodyweight practice; leave at least 4 RIR. Reduce reps if needed. No added load. Sunday is the main chin-up day.'),
+      volume?ex('Chin-up volume',easy?1:2,easy?'6–8':'8–12','Bodyweight working sets at 2–3 RIR (3–4 in deload). If 8 reps is too hard, do fewer clean reps; no bands, no failure. Keep Sunday strength fresh.'):ex('Strict chin-up technique',easy?1:2,'4–5','Easy bodyweight practice; leave at least 4 RIR. Reduce reps if needed. No added load. Sunday is the main chin-up day.'),
       ex('Farmer carry',easy?2:3,'40 m','Total load in kg, same 40 m each set. Stop before posture or grip breaks down.'),
       ex('GHD sit-up',easy?1:2,'6–10','Begin with short, controlled ROM; no aggressive hyperextension or high-volume sets. Use only if comfortable; progress range before reps.')
     ];
   }else if(day==='sun'){
     const arms=cycleForWeek(week)===2?'DB triceps extension / kickback':'Hammer curl';
     rows=[
-      ex('Weighted / strict chin-up',easy?2:3,easy?'4–6':'6–8','Main skill-strength lift. Strict reps, no kipping; about 2 RIR. Add external weight only after all working sets reach 8 clean reps at bodyweight with ~2 RIR.'),
+      volume?ex('Weighted / strict chin-up',easy?2:3,easy?'3–4':'4–6','Main pulling strength lift, strict reps with 1–2 RIR (3–4 in deload). Add 2.5 kg only after all three sets reach six clean reps with at least 2 RIR.'):ex('Weighted / strict chin-up',easy?2:3,easy?'4–6':'6–8','Main skill-strength lift. Strict reps, no kipping; about 2 RIR. Add external weight only after all working sets reach 8 clean reps at bodyweight with ~2 RIR.'),
       ex('DB lateral raise',easy?2:3,'12–15','Controlled pain-free reps; no shrugging.'),
       ex(arms,easy?1:3,arms==='Hammer curl'?'8–12':'10–15',arms==='Hammer curl'?'Strict curls, no swinging.':'Use the comfortable DB variation; avoid painful shoulder positions.'),
       ex(core,easy?2:3,'6–10','Strict hanging raise. Record the chosen skill level, keep the same range and avoid swinging. Change stage only after all sets reach 10 clean, comfortable reps.')
     ];
   }else{
     rows=[
-      ex('Deadlift technique',easy?1:2,'3–5','About 65% of the most recent heavy deadlift working load; at least 4 RIR. Never a second hard hinge session.'),
+      volume?ex('Deadlift volume',easy?2:3,easy?'6–8':'8–10','Initial load about 70–75% of Saturday working weight. Leave 2–3 RIR (3–4 in deload), reset each rep, no grinders. If recovery suffers or swings feel compromised, stop after two sets.'):ex('Deadlift technique',easy?1:2,'3–5','About 65% of the most recent heavy deadlift working load; at least 4 RIR. Never a second hard hinge session.'),
       ex(cf?'DB bench press':'Machine chest press',easy?2:4,'8–12','Main upper-body strength lift. Comfortable shoulder-friendly ROM only; ~2 RIR. Stop rather than force painful pressing.'),
       ex(cf?'Ring row':'Seated or cable row',easy?2:3,'8–12',cf?'Strict body line. Record foot position / ring height in notes for comparable sessions.':'Controlled full ROM, strict reps.'),
       ex(core,easy?1:2,'6–10','Controlled hanging core practice, not a second hard skill day; stop if hanging irritates the shoulder.')
@@ -1026,7 +1039,7 @@ function simpleMissionHTML(week,day){
   const prev=previousPerformance(e,week,day);
   const title=day==='sat'?'Heavy deadlift':day==='sun'?'Strict chin-up progression':e.name;
   return '<section class="card goals-card"><div class="section-kicker goal-text">Today\'s main mission</div><h3>'+escapeHtml(title)+'</h3>'+
-    '<p class="muted small">'+escapeHtml(isDeload(week)?'Deload: consolidate technique, stay well short of failure.':SIMPLE_GOALS[e.name])+'</p>'+
+    '<p class="muted small">'+escapeHtml(isDeload(week)?'Deload: consolidate technique, stay well short of failure.':(usesVolumePlan(week,day)&&day==='sun'?'Main mission: 3 × 4–6 strict reps. Reach all sixes with at least 2 RIR, then add 2.5 kg if comfortable.':SIMPLE_GOALS[e.name]))+'</p>'+
     (prev?'<div class="exercise-meta">Last working session · W'+prev.week+' · '+escapeHtml(prev.load)+' · '+escapeHtml(prev.reps)+' reps</div>':'<div class="exercise-meta">Establish a comfortable baseline, not a max test.</div>')+
     '</section>';
 }
@@ -1135,7 +1148,8 @@ function isKneeRehab(name){ return /\(knee rehab\)/i.test(name); }
 function isTimedKneeRehab(name){ return isKneeRehab(name) && /wall sit|isometric hold/i.test(name); }
 function restSecondsFor(name){
   if(isKneeRehab(name)) return 90;
-  if(/Deadlift technique/i.test(name)) return 120;
+  if(/Deadlift (?:technique|volume)/i.test(name)) return 120;
+  if(/Chin-up volume/i.test(name)) return 120;
   if(/Deadlift/i.test(name)) return 180;
   if(/Weighted \/ strict chin-up/i.test(name)) return 180;
   if(/Strict chin-up/i.test(name)) return 150;
@@ -1460,18 +1474,38 @@ function simpleChinHistory(e,week,day){
 function simpleChinSuggestion(e,week,day){
   const prev=simpleChinHistory(e,week,day);
   const rows=(prev?.sets||[]).filter(r=>rowIsComplete(e.name,r));
-  if(!rows.length)return {value:null,kind:'rule',text:'Start bodyweight. Aim for 6–8 clean reps with about 2 RIR.'};
+  const top=usesVolumePlan(week,day)?6:8, bottom=top-2;
+  if(!rows.length)return {value:null,kind:'rule',text:'Start bodyweight. Aim for '+bottom+'–'+top+' clean reps with about 2 RIR.'};
   const weights=rows.map(r=>numeric(r.weight)||0);
   const groups=[...new Set(weights)].map(weight=>({weight,rows:rows.filter((r,i)=>weights[i]===weight)})).sort((a,b)=>b.rows.length-a.rows.length||b.weight-a.weight);
-  const g=groups[0],w=g.weight,top=8;
+  const g=groups[0],w=g.weight;
   const ready=g.rows.length>=3&&g.rows.every(r=>Number(r.reps)>=top&&r.rir!==''&&r.rir!=null&&Number(r.rir)>=2);
   if(isDeload(week))return {value:w?Math.floor(w*.85/2.5)*2.5:null,kind:'deload',text:'Deload: reduce added load or use bodyweight; easy reps.'};
-  const struggling=g.rows.some(r=>Number(r.reps)<6&&r.rir!==''&&r.rir!=null&&Number(r.rir)<=1);
+  const struggling=g.rows.some(r=>Number(r.reps)<bottom&&r.rir!==''&&r.rir!=null&&Number(r.rir)<=1);
   const v=ready?w+2.5:struggling?Math.max(0,w-2.5):w;
-  return {value:v||null,kind:'rule',text:ready?'All working sets reached 8 with at least 2 RIR. Add 2.5 kg if comfortable.':struggling?'Keep the reps clean and reduce the external load if needed. Do not force 6 reps.':'Repeat the working load, build clean reps, and log RIR.'};
+  return {value:v||null,kind:'rule',text:ready?'All working sets reached '+top+' with at least 2 RIR. Add 2.5 kg if comfortable.':struggling?'Keep the reps clean and reduce the external load if needed. Do not force the minimum reps.':'Repeat the working load, build clean reps, and log RIR.'};
 }
 
+function volumeDeadliftSuggestion(e,week,day){
+  const prev=previousExerciseLog(e.name,week,day);
+  const profile=workingLoadProfile(e,prev?.sets||[]);
+  const easy=isDeload(week);
+  if(profile){
+    const w=profile.weight;
+    if(easy)return {value:Math.max(2.5,Math.min(w,Math.floor(w*.85/2.5)*2.5)),referenceWeight:w,kind:'deload',text:'Reduce volume-day load, keep 3–4 RIR.'};
+    const ready=profile.rows.length>=3&&profile.rows.every(r=>Number(r.reps)>=10&&r.rir!==''&&r.rir!=null&&Number(r.rir)>=2);
+    const hard=profile.rows.some(r=>r.rir!==''&&r.rir!=null&&Number(r.rir)<2);
+    const next=ready?w+2.5:hard?Math.max(2.5,w-2.5):w;
+    return {value:next,referenceWeight:w,kind:'rule',text:ready?'All three sets reached 10 at 2+ RIR; add 2.5 kg.':hard?'Reduce load slightly to recover 2–3 RIR.':'Repeat this volume-day load and add clean reps when possible.'};
+  }
+  const heavy=workingLoadProfile({reps:'4–6'},previousExerciseLog('Deadlift',week,day)?.sets||[])?.weight;
+  const reference=heavy||numeric(settings.baselines?.deadlift5RM)||profileWeight()*.8;
+  const initial=Math.max(2.5,Math.floor(reference*(easy?.6:.725)/2.5)*2.5);
+  return {value:initial,kind:easy?'deload':'rule',text:'Initial volume-day calibration: '+(heavy?'about 70–75% of the latest heavy working load, before any deload reduction.':'conservative estimate; adjust to 2–3 RIR.')};
+}
 function suggestedLoad(e,week,day){
+  if(e.name==='Deadlift volume')return volumeDeadliftSuggestion(e,week,day);
+  if(e.name==='Chin-up volume')return {value:null,kind:'rule',text:'Bodyweight, aim for 8–12 with 2–3 RIR. Fewer reps are fine; keep Sunday fresh.'};
   if(usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up')return simpleChinSuggestion(e,week,day);
   if(e.name==='Strict chin-up technique')return {value:null,kind:'rule',text:'Easy bodyweight practice, at least 4 RIR. Never increase load.'};
   if(isKneeRehab(e.name)) return {
@@ -1531,15 +1565,36 @@ function setTargets(e, week, day, entry){
     if(usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up'){
       const w=numeric(sug?.value);
       const same=(prevW||0)===(w||0);
-      let reps=deload?Math.min(4,prevR||4):6;
+      const top=usesVolumePlan(week,day)?6:8;
+      let reps=deload?Math.min(usesVolumePlan(week,day)?3:4,prevR||4):top-2;
       if(!deload&&same&&prevR){
-        reps=Math.min(8,prevR);
+        reps=Math.min(top,prevR);
         const rir=p.rir===''||p.rir==null?null:Number(p.rir);
-        if(prevR<8&&!repBumpUsed&&rir!==null&&rir>=2){reps=Math.min(8,reps+1);repBumpUsed=true;}
+        if(prevR<top&&!repBumpUsed&&rir!==null&&rir>=2){reps=Math.min(top,reps+1);repBumpUsed=true;}
       }
       out.push({weight:ownW??w,reps:ownR??reps});continue;
     }
 
+    if(e.name==='Chin-up volume'){
+      const rir=p.rir===''||p.rir==null?null:Number(p.rir);
+      const max=numeric(settings.baselines?.chinupMax)||8;
+      let reps=prevR?Math.min(12,prevR):Math.max(1,Math.min(8,Math.floor(max-3)));
+      if(deload)reps=Math.max(1,Math.floor(reps*.75));
+      else if(prevR&&rir!==null&&rir>=3&&!repBumpUsed&&reps<12){reps++;repBumpUsed=true;}
+      else if(prevR&&rir!==null&&rir<2)reps=Math.max(1,reps-1);
+      out.push({weight:ownW??null,reps:ownR??reps});continue;
+    }
+    if(e.name==='Deadlift volume'){
+      const w=numeric(sug?.value);
+      let reps=range.min;
+      const rir=p.rir===''||p.rir==null?null:Number(p.rir);
+      if(!deload&&prevW===w&&prevR){
+        reps=Math.min(10,prevR);
+        if(rir!==null&&rir>=3&&!repBumpUsed&&reps<10){reps++;repBumpUsed=true;}
+      }
+      if(deload&&prevR)reps=Math.min(prevR,range.min);
+      out.push({weight:ownW??w,reps:ownR??reps});continue;
+    }
     // Tendon rehabilitation is clinician- and symptom-guided, never algorithmically progressed.
     // For timed holds the reps input records seconds, not repetition count.
     if(isKneeRehab(e.name)){
@@ -1905,6 +1960,9 @@ function liveProgressionGuidance(e,week,day,entry){
     return 'Deload week: follow the reduced grey targets, keep the reps easy, and leave about 3–4 RIR. Do not progress load or reps this week.';
   }
   const rows=(entry.exercises?.[e.name]||[]).slice(0,e.sets).filter(r=>rowIsComplete(e.name,r));
+  if(e.name==='Chin-up volume')return 'Build clean bodyweight reps at 2–3 RIR, up to 2 × 12. Add a rep when the previous sets were comfortable. If Sunday performance drops, reduce Saturday reps or sets.';
+  if(e.name==='Deadlift volume')return rows.length>=e.sets&&rows.every(r=>Number(r.reps)>=10&&r.rir!==''&&r.rir!=null&&Number(r.rir)>=2)&&rows.every(r=>numeric(r.weight)===numeric(rows[0].weight))?'All three sets reached 10 at 2+ RIR. Add 2.5 kg next time if recovery is good.':'Build to 3 × 10 with 2–3 RIR. Progress separately from Saturday; stop after two sets if fatigued.';
+  if(usesVolumePlan(week,day)&&e.name==='Weighted / strict chin-up')return rows.length>=e.sets&&rows.every(r=>Number(r.reps)>=6&&r.rir!==''&&r.rir!=null&&Number(r.rir)>=2)&&rows.every(r=>(numeric(r.weight)||0)===(numeric(rows[0].weight)||0))?'All three sets reached six at 2+ RIR. Add 2.5 kg next time if comfortable.':'Build to 3 × 6 strict reps with 1–2 RIR. Log RIR, do not force reps.';
   if(usesSimplePlan(week,day)&&e.name==='Weighted / strict chin-up')return rows.length>=e.sets&&rows.every(r=>Number(r.reps)>=8&&r.rir!==''&&r.rir!=null&&Number(r.rir)>=2)&&rows.every(r=>(numeric(r.weight)||0)===(numeric(rows[0].weight)||0))?'All sets reached 8 with at least 2 RIR. Add 2.5 kg next time if shoulder and technique stay comfortable.':'Build to 3 × 8 strict reps at the same load with at least 2 RIR. Log RIR; do not force weighted reps.';
   if(SIMPLE_CORE_STAGES.includes(e.name)&&usesSimplePlan(week,day))return 'Progress controlled reps at this skill level. Once all sets reach 10 clean, pain-free reps, choose the next level on a future workout.';
   if(e.name==='GHD sit-up')return 'Build comfortable range first, then clean reps. No forced end range or added weight.';
@@ -2019,7 +2077,7 @@ function bindSessionInputs(week,day){
   const field=(enc,s,f)=>app.querySelector(`[data-ex="${enc}"][data-set="${s}"][data-field="${f}"]`);
   const persistInputs=()=>{
     const entry=getSessionLog(week,day);
-    if(usesSimplePlan(week,day)){entry.planRevision=SIMPLE_REVISION;if(day!=='sat')entry.coreStage=coreStageFor(week,day);}
+    if(usesSimplePlan(week,day)){entry.planRevision=simpleRevisionFor(week,day);if(day!=='sat')entry.coreStage=coreStageFor(week,day);}
     entry.exercises=entry.exercises||{};
     app.querySelectorAll('[data-ex]').forEach(inp=>{
       const ex=decodeURIComponent(inp.dataset.ex), set=Number(inp.dataset.set), f=inp.dataset.field;
@@ -2034,7 +2092,7 @@ function bindSessionInputs(week,day){
     const stage=SIMPLE_CORE_STAGES[Number(coreSelect.value)];if(!stage)return;
     const entry=getSessionLog(week,day);
     if(entry.completed||SIMPLE_CORE_STAGES.some(name=>(entry.exercises?.[name]||[]).some(rowHasData)))return;
-    const saved=persistInputs();saved.planRevision=SIMPLE_REVISION;saved.coreStage=stage;logs[key]=saved;saveJSON(STORAGE.logs,logs);render();
+    const saved=persistInputs();saved.planRevision=simpleRevisionFor(week,day);saved.coreStage=stage;logs[key]=saved;saveJSON(STORAGE.logs,logs);render();
   };
   bindKBFinisher(week,day,persistInputs);
   const updateHeroProgress=(entry)=>{
@@ -2323,7 +2381,9 @@ function targetSummary(){
   const cur=clampWeek(getProgramWeek(new Date()));
   const specs=[
     {name:'Deadlift',names:['Deadlift'],mode:'load',note:'Build to 4 × 6 clean reps at ~2 RIR, then add load.'},
-    {name:'Strict chin-up',names:['Strict chin-up','Weighted / strict chin-up'],mode:'reps',bodyweightOnly:true,note:'Build to 3 × 8 clean reps at ~2 RIR, then add external load.'},
+    {name:'Deadlift volume',names:['Deadlift volume'],mode:'load',note:'3 × 10 at 2–3 RIR before adding 2.5 kg.'},
+    {name:'Chin-up volume',names:['Chin-up volume'],mode:'reps',bodyweightOnly:true,note:'Build to 2 × 12 clean reps at 2–3 RIR.'},
+    {name:'Strict chin-up',names:['Strict chin-up','Weighted / strict chin-up'],mode:'reps',bodyweightOnly:true,note:'Build to 3 × 6 clean reps at ~2 RIR, then add external load.'},
     {name:'Weighted chin-up',names:['Weighted / strict chin-up'],mode:'load',note:'Added weight only. Progress reps first.'},
     {name:'Machine chest press',names:['Machine chest press'],mode:'load',note:'4 × 12 pain-free at ~2 RIR, then increase the stack.'},
     {name:'DB bench press',names:['DB bench press'],mode:'load',note:'4 × 12 pain-free, then smallest DB increment. Per hand.'},
